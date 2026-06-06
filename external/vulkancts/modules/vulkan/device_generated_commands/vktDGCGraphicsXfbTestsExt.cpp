@@ -23,6 +23,7 @@
  *//*--------------------------------------------------------------------*/
 
 #include "vktDGCGraphicsXfbTestsExt.hpp"
+#include "util/vktShaderObjectUtil.hpp"
 #include "vkBarrierUtil.hpp"
 #include "vkCmdUtil.hpp"
 #include "vkImageUtil.hpp"
@@ -105,7 +106,15 @@ void XfbTestCase::checkSupport(Context &context) const
     const auto stages = m_params.getShaderStages();
     checkDGCExtSupport(context, stages, 0u, 0u, 0u, true /*xfb*/);
 
-    context.requireDeviceFunctionality("VK_EXT_transform_feedback");
+    {
+        const auto &xfbFeatures = context.getTransformFeedbackFeaturesEXT();
+        if (!xfbFeatures.transformFeedback)
+            TCU_THROW(NotSupportedError, "transformFeedback not supported");
+
+        const auto &xfbProperties = context.getTransformFeedbackPropertiesEXT();
+        if (!xfbProperties.transformFeedbackDraw)
+            TCU_THROW(NotSupportedError, "transformFeedbackDraw not supported");
+    }
 
     if (m_params.useShaderObjects)
         context.requireDeviceFunctionality("VK_EXT_shader_object");
@@ -672,9 +681,9 @@ tcu::TestStatus XfbTestInstance::iterate(void)
     if (m_params.useShaderObjects)
     {
         bindShaders(m_context, m_params, cmdBuffer, vertShader, fragShader, tescShader, teseShader, geomShader);
-        bindShaderObjectState(ctx.vkd, m_context.getDeviceExtensions(), cmdBuffer, viewports, scissors, xfbTopology,
-                              patchControlPoints, &vertexInputStateCreateInfo, &rasterizationXfbState, nullptr, nullptr,
-                              nullptr);
+        vkt::shaderobjutil::bindShaderObjectState(
+            ctx.vkd, m_context.getDeviceExtensions(), cmdBuffer, viewports, scissors, xfbTopology, patchControlPoints,
+            &vertexInputStateCreateInfo, &rasterizationXfbState, nullptr, nullptr, nullptr);
     }
     else
     {
@@ -743,9 +752,9 @@ tcu::TestStatus XfbTestInstance::iterate(void)
     if (m_params.useShaderObjects)
     {
         bindShaders(m_context, m_params, cmdBuffer, vertShader, fragShader, tescShader, teseShader, geomShader);
-        bindShaderObjectState(ctx.vkd, m_context.getDeviceExtensions(), cmdBuffer, viewports, scissors,
-                              indirectDrawTopology, patchControlPoints, &vertexInputStateCreateInfo,
-                              &rasterizationDrawState, nullptr, nullptr, nullptr);
+        vkt::shaderobjutil::bindShaderObjectState(
+            ctx.vkd, m_context.getDeviceExtensions(), cmdBuffer, viewports, scissors, indirectDrawTopology,
+            patchControlPoints, &vertexInputStateCreateInfo, &rasterizationDrawState, nullptr, nullptr, nullptr);
     }
     else
     {

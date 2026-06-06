@@ -50,6 +50,7 @@
 #include "vktApiMaintenance6Check.hpp"
 #include "vktApiExtensionDuplicatesTests.hpp"
 #include "vktApiMaintenance7Tests.hpp"
+#include "vktApiDSColorBitCopyTests.hpp"
 
 #ifndef CTS_USES_VULKANSC
 #include "vktApiSmokeTests.hpp"
@@ -62,6 +63,7 @@
 #include "vktApiFrameBoundaryTests.hpp"
 #include "vktApiPhysicalDeviceFormatPropertiesMaint5Tests.hpp"
 #include "vktApiFragmentShaderOutputTests.hpp"
+#include "vktApiPerformanceCountersByRegionTests.hpp"
 #endif // CTS_USES_VULKANSC
 
 namespace vkt
@@ -103,6 +105,7 @@ void createApiTests(tcu::TestCaseGroup *apiTests)
     apiTests->addChild(createTestGroup(testCtx, "buffer_view", createBufferViewTests));
     apiTests->addChild(createCommandBuffersTests(testCtx));
     apiTests->addChild(createCopiesAndBlittingTests(testCtx));
+    apiTests->addChild(createDSColorBitCopyTests(testCtx));
     apiTests->addChild(createImageClearingTests(testCtx));
     apiTests->addChild(createFillAndUpdateBufferTests(testCtx));
     apiTests->addChild(createDescriptorPoolTests(testCtx));
@@ -131,6 +134,9 @@ void createApiTests(tcu::TestCaseGroup *apiTests)
     apiTests->addChild(createMaintenance7Tests(testCtx));
 #endif
     apiTests->addChild(createExtensionDuplicatesTests(testCtx));
+#ifndef CTS_USES_VULKANSC
+    apiTests->addChild(createRenderPassPerformanceCountersByRegionApiTests(testCtx));
+#endif
 }
 
 } // namespace

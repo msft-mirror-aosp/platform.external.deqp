@@ -195,6 +195,56 @@ public class DeqpTestRunnerTest extends TestCase {
         return AbiUtils.createId(ABI.getName(), runner.getPackageName());
     }
 
+    private static String getCommandLine(String rotation) {
+        return String.format(
+            "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
+                + "--deqp-screen-rotation=%s "
+                + "--deqp-surface-type=window "
+                + "--deqp-log-images=disable "
+                + "--deqp-watchdog=enable",
+            APP_DIR + CASE_LIST_FILE_NAME, rotation);
+    }
+
+    private static String getCommandLine() {
+        return getCommandLine("unspecified");
+    }
+
+    private void expectAngleSetup(ITestDevice mockDevice) throws Exception {
+        EasyMock.expect(mockDevice.executeShellCommand(EasyMock.eq(
+                "settings delete global angle_gl_driver_selection_pkgs")))
+            .andReturn("")
+            .once();
+        EasyMock.expect(mockDevice.executeShellCommand(EasyMock.eq(
+                "settings delete global angle_gl_driver_selection_values")))
+            .andReturn("")
+            .once();
+    }
+
+    private void expectAngleSetupAndTeardown(ITestDevice mockDevice) throws Exception {
+        // Expect the calls twice: setupTestEnvironment() and teardownTestEnvironment()
+        expectAngleSetup(mockDevice);
+        expectAngleSetup(mockDevice);
+    }
+
+    private void expectGlVersion(ITestDevice mockDevice, int majorVersion, int minorVersion) throws Exception {
+        int version = (majorVersion << 16) | minorVersion;
+        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
+            .andReturn(Integer.toString(version))
+            .atLeastOnce();
+    }
+
+    private void expectVulkanVersion(ITestDevice mockDevice,  int deqpLevel, int vulkanHardwareVersion) throws Exception {
+        int majorVersion = (vulkanHardwareVersion >> 22) & 0x7F;
+        assertEquals("Only Vulkan version 1.0 is supported in this mock", 1, majorVersion);
+
+        String featureString = "feature:" + DeqpTestRunner.FEATURE_VULKAN_LEVEL + "=" + majorVersion + "\n"
+                + "feature:" + DeqpTestRunner.FEATURE_VULKAN_DEQP_LEVEL + "=" + deqpLevel + "\n"
+                + "feature:" + DeqpTestRunner.FEATURE_VULKAN_HARDWARE_VERSION  + "=" + vulkanHardwareVersion;
+        EasyMock.expect(mockDevice.executeShellCommand("pm list features"))
+            .andReturn(featureString)
+            .atLeastOnce();
+    }
+
     /**
      * Test version of OpenGL ES.
      */
@@ -221,38 +271,6 @@ public class DeqpTestRunnerTest extends TestCase {
                 DeqpTestRunner.ASSUMPTION_FAILURE_DEQP_LEVEL_LOG_MESSAGE;
         }
 
-        /* MultiLineReceiver expects "\r\n" line ending. */
-        final String output =
-            "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=2014.x\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseId\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=0xcafebabe\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=targetName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=android\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=" +
-            testPath + "\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=" + resultCode +
-            "\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Detail" +
-            resultDetails + "\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_CODE: 0\r\n";
-
         ITestDevice mockDevice = EasyMock.createMock(ITestDevice.class);
         ITestInvocationListener mockListener =
             EasyMock.createStrictMock(ITestInvocationListener.class);
@@ -260,51 +278,22 @@ public class DeqpTestRunnerTest extends TestCase {
         Collection<TestDescription> tests = new ArrayList<TestDescription>();
         tests.add(testId);
 
+        final String output = buildTestProcessOutput(tests, resultCode, "Detail" + resultDetails);
         DeqpTestRunner deqpTest = buildGlesTestRunner(
             requiredMajorVersion, requiredMinorVersion, tests, mTestsDir);
 
-        int version = (majorVersion << 16) | minorVersion;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, majorVersion, minorVersion);
 
         if (majorVersion > requiredMajorVersion ||
             (majorVersion == requiredMajorVersion &&
              minorVersion >= requiredMinorVersion)) {
 
-            // Expect the calls twice: setupTestEnvironment() and
-            // teardownTestEnvironment()
-            EasyMock
-                .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                    "settings delete global angle_gl_driver_selection_pkgs")))
-                .andReturn("")
-                .once();
-            EasyMock
-                .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                    "settings delete global angle_gl_driver_selection_values")))
-                .andReturn("")
-                .once();
-            EasyMock
-                .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                    "settings delete global angle_gl_driver_selection_pkgs")))
-                .andReturn("")
-                .once();
-            EasyMock
-                .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                    "settings delete global angle_gl_driver_selection_values")))
-                .andReturn("")
-                .once();
+            expectAngleSetupAndTeardown(mockDevice);
 
             expectRenderConfigQuery(mockDevice, requiredMajorVersion,
                                     requiredMinorVersion);
 
-            String commandLine = String.format(
-                "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                    + "--deqp-screen-rotation=unspecified "
-                    + "--deqp-surface-type=window "
-                    + "--deqp-log-images=disable "
-                    + "--deqp-watchdog=enable",
-                APP_DIR + CASE_LIST_FILE_NAME);
+            String commandLine = getCommandLine();
 
             runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie,
                                             commandLine, output);
@@ -401,38 +390,6 @@ public class DeqpTestRunnerTest extends TestCase {
         final String testPath = "dEQP-GLES3.info.version";
         final String testTrie = "{dEQP-GLES3{info{version}}}";
 
-        /* MultiLineReceiver expects "\r\n" line ending. */
-        final String output =
-            "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=2014.x\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseId\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=0xcafebabe\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=targetName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=android\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=" +
-            testPath + "\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=" + resultCode +
-            "\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Detail" +
-            resultCode + "\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_CODE: 0\r\n";
-
         ITestDevice mockDevice = EasyMock.createMock(ITestDevice.class);
         ITestInvocationListener mockListener =
             EasyMock.createStrictMock(ITestInvocationListener.class);
@@ -441,22 +398,15 @@ public class DeqpTestRunnerTest extends TestCase {
         Collection<TestDescription> tests = new ArrayList<TestDescription>();
         tests.add(testId);
 
+        final String output = buildTestProcessOutput(tests, resultCode, "Detail" + resultCode);
+
         DeqpTestRunner deqpTest = buildGlesTestRunner(3, 0, tests, mTestsDir);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQuery(mockDevice, 3, 0);
 
-        String commandLine = String.format(
-            "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                + "--deqp-screen-rotation=unspecified "
-                + "--deqp-surface-type=window "
-                + "--deqp-log-images=disable "
-                + "--deqp-watchdog=enable",
-            APP_DIR + CASE_LIST_FILE_NAME);
+        String commandLine = getCommandLine();
 
         runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie,
                                         commandLine, output);
@@ -464,28 +414,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), 1);
         EasyMock.expectLastCall().once();
 
-        // Expect the calls twice: setupTestEnvironment() and
-        // teardownTestEnvironment()
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetupAndTeardown(mockDevice);
 
         mockListener.testStarted(EasyMock.eq(testId));
         EasyMock.expectLastCall().once();
@@ -632,20 +561,11 @@ public class DeqpTestRunnerTest extends TestCase {
 
         DeqpTestRunner deqpTest = buildGlesTestRunner(3, 0, tests, mTestsDir);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQuery(mockDevice, 3, 0);
 
-        String commandLine = String.format(
-            "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                + "--deqp-screen-rotation=unspecified "
-                + "--deqp-surface-type=window "
-                + "--deqp-log-images=disable "
-                + "--deqp-watchdog=enable",
-            APP_DIR + CASE_LIST_FILE_NAME);
+        String commandLine = getCommandLine();
 
         runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie,
                                         commandLine, output);
@@ -653,28 +573,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), testPaths.length);
         EasyMock.expectLastCall().once();
 
-        // Expect the calls twice: setupTestEnvironment() and
-        // teardownTestEnvironment()
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetupAndTeardown(mockDevice);
 
         for (int i = 0; i < testPaths.length; i++) {
             mockListener.testStarted(EasyMock.eq(testIds[i]));
@@ -700,7 +599,11 @@ public class DeqpTestRunnerTest extends TestCase {
         EasyMock.verify(mockDevice, mockIDevice);
     }
 
-    static private String buildTestProcessOutput(List<TestDescription> tests) {
+    static private String buildTestProcessOutput(Collection<TestDescription> tests) {
+        return buildTestProcessOutput(tests, "Pass", "Pass");
+    }
+
+    static private String buildTestProcessOutput(Collection<TestDescription> tests, String resultCode, String resultDetails) {
         /* MultiLineReceiver expects "\r\n" line ending. */
         final String outputHeader =
             "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseName\r\n"
@@ -736,9 +639,9 @@ public class DeqpTestRunnerTest extends TestCase {
             output.write("\r\n");
             output.write("INSTRUMENTATION_STATUS_CODE: 0\r\n");
             output.write(
-                "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n");
+                "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=" + resultCode + "\r\n");
             output.write(
-                "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n");
+                "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=" + resultDetails + "\r\n");
             output.write(
                 "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n");
             output.write("INSTRUMENTATION_STATUS_CODE: 0\r\n");
@@ -753,11 +656,8 @@ public class DeqpTestRunnerTest extends TestCase {
     private void testFiltering(DeqpTestRunner deqpTest, String expectedTrie,
                                List<TestDescription> expectedTests)
         throws Exception {
-        int version = 3 << 16;
         ITestDevice mockDevice = EasyMock.createMock(ITestDevice.class);
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         boolean thereAreTests = !expectedTests.isEmpty();
 
@@ -766,28 +666,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), expectedTests.size());
         EasyMock.expectLastCall().once();
 
-        // Expect the calls twice: setupTestEnvironment() and
-        // teardownTestEnvironment()
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetupAndTeardown(mockDevice);
 
         IDevice mockIDevice = EasyMock.createMock(IDevice.class);
         if (thereAreTests) {
@@ -1012,54 +891,6 @@ public class DeqpTestRunnerTest extends TestCase {
     }
 
     public void testRun_incrementalDeqpEnabled() throws Exception {
-        final String output =
-            "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseName\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=2014.x\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseId\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=0xcafebabe\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=targetName\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=android\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginSession\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-                +
-                "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.incremental-deqp.should-run-1\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-                +
-                "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.incremental-deqp.should-run-2\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-                +
-                "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.incremental-deqp.should-run-3\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_STATUS: dEQP-EventType=EndSession\r\n"
-                + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-                + "INSTRUMENTATION_CODE: 0\r\n";
         final TestDescription[] testIds = {
             new TestDescription("dEQP-GLES3.non-incremental-deqp",
                 "should-skip-1"),
@@ -1080,6 +911,7 @@ public class DeqpTestRunnerTest extends TestCase {
         incrementalTests.add(testIds[4]);
         incrementalTests.add(testIds[5]);
 
+        final String output = buildTestProcessOutput(incrementalTests);
         DeqpTestRunner deqpTest =
             buildGlesTestRunner(3, 0, allTests, mTestsDir, true, incrementalTests);
 
@@ -1090,20 +922,11 @@ public class DeqpTestRunnerTest extends TestCase {
         ITestInvocationListener mockListener =
             EasyMock.createStrictMock(ITestInvocationListener.class);
         IDevice mockIDevice = EasyMock.createMock(IDevice.class);
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQuery(mockDevice, 3, 0);
 
-        String commandLine = String.format(
-            "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                + "--deqp-screen-rotation=unspecified "
-                + "--deqp-surface-type=window "
-                + "--deqp-log-images=disable "
-                + "--deqp-watchdog=enable",
-            APP_DIR + CASE_LIST_FILE_NAME);
+        String commandLine = getCommandLine();
 
         runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie,
             commandLine, output);
@@ -1111,28 +934,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), incrementalTests.size());
         EasyMock.expectLastCall().once();
 
-        // Expect the calls twice: setupTestEnvironment() and
-        // teardownTestEnvironment()
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetupAndTeardown(mockDevice);
 
         for (TestDescription incrementalTest : incrementalTests) {
             mockListener.testStarted(EasyMock.eq(incrementalTest));
@@ -1162,24 +964,7 @@ public class DeqpTestRunnerTest extends TestCase {
      * Test running a unexecutable test.
      */
     public void testRun_unexecutableTests() throws Exception {
-        final String instrumentationAnswerNoExecs =
-            "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=2014.x\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseId\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=0xcafebabe\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=targetName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=android\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_CODE: 0\r\n";
+        final String instrumentationAnswerNoExecs = buildTestProcessOutput(Collections.emptyList());
 
         final TestDescription[] testIds = {
             new TestDescription("dEQP-GLES3.missing", "no"),
@@ -1206,20 +991,11 @@ public class DeqpTestRunnerTest extends TestCase {
 
         DeqpTestRunner deqpTest = buildGlesTestRunner(3, 0, tests, mTestsDir);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQuery(mockDevice, 3, 0);
 
-        String commandLine = String.format(
-            "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                + "--deqp-screen-rotation=unspecified "
-                + "--deqp-surface-type=window "
-                + "--deqp-log-images=disable "
-                + "--deqp-watchdog=enable",
-            APP_DIR + CASE_LIST_FILE_NAME);
+        String commandLine = getCommandLine();
 
         // first try
         runInstrumentationLineAndAnswer(
@@ -1243,28 +1019,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), testPaths.length);
         EasyMock.expectLastCall().once();
 
-        // Expect the calls twice: setupTestEnvironment() and
-        // teardownTestEnvironment()
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetupAndTeardown(mockDevice);
 
         for (int i = 0; i < testPaths.length; i++) {
             mockListener.testStarted(EasyMock.eq(testIds[i]));
@@ -1317,26 +1072,14 @@ public class DeqpTestRunnerTest extends TestCase {
 
         deqpTest.setDevice(mockDevice);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         EasyMock.expect(mockDevice.executeShellCommand("pm list features"))
             .andReturn("not a valid format");
 
         mockListener.testRunStarted(getTestId(deqpTest), 1);
         EasyMock.expectLastCall().once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetup(mockDevice);
 
         mockListener.testRunEnded(EasyMock.anyLong(),
                                   EasyMock.<HashMap<String, Metric>>notNull());
@@ -1367,10 +1110,7 @@ public class DeqpTestRunnerTest extends TestCase {
 
         deqpTest.setDevice(mockDevice);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQueryAndReturn(
             mockDevice,
@@ -1384,16 +1124,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), 1);
         EasyMock.expectLastCall().once();
 
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetup(mockDevice);
         mockListener.testRunEnded(EasyMock.anyLong(),
                                   EasyMock.<HashMap<String, Metric>>notNull());
         EasyMock.expectLastCall().once();
@@ -1414,34 +1145,6 @@ public class DeqpTestRunnerTest extends TestCase {
             new TestDescription("dEQP-GLES3.orientation", "test");
         final String testPath = "dEQP-GLES3.orientation.test";
         final String testTrie = "{dEQP-GLES3{orientation{test}}}";
-        final String output =
-            "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=2014.x\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseId\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=0xcafebabe\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=targetName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=android\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=" +
-            testPath + "\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_CODE: 0\r\n";
 
         ITestDevice mockDevice = EasyMock.createMock(ITestDevice.class);
         ITestInvocationListener mockListener =
@@ -1451,16 +1154,14 @@ public class DeqpTestRunnerTest extends TestCase {
         Collection<TestDescription> tests = new ArrayList<TestDescription>();
         tests.add(testId);
 
+        final String output = buildTestProcessOutput(tests);
         DeqpTestRunner deqpTest = buildGlesTestRunner(3, 0, tests, mTestsDir);
         OptionSetter setter = new OptionSetter(deqpTest);
         setter.setOptionValue("deqp-screen-rotation", rotation);
 
         deqpTest.setDevice(mockDevice);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         if (!rotation.equals(BatchRunConfiguration.ROTATION_UNSPECIFIED)) {
             EasyMock.expect(mockDevice.executeShellCommand("pm list features"))
@@ -1490,13 +1191,7 @@ public class DeqpTestRunnerTest extends TestCase {
                         + "--deqp-gl-minor-version=0",
                     rotation));
 
-            String commandLine = String.format(
-                "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                    + "--deqp-screen-rotation=%s "
-                    + "--deqp-surface-type=window "
-                    + "--deqp-log-images=disable "
-                    + "--deqp-watchdog=enable",
-                APP_DIR + CASE_LIST_FILE_NAME, rotation);
+            String commandLine = getCommandLine(rotation);
 
             runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie,
                                             commandLine, output);
@@ -1505,28 +1200,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), 1);
         EasyMock.expectLastCall().once();
 
-        // Expect the calls twice: setupTestEnvironment() and
-        // teardownTestEnvironment()
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetupAndTeardown(mockDevice);
 
         mockListener.testStarted(EasyMock.eq(testId));
         EasyMock.expectLastCall().once();
@@ -1728,10 +1402,7 @@ public class DeqpTestRunnerTest extends TestCase {
 
         deqpTest.setDevice(mockDevice);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQueryAndReturn(
             mockDevice,
@@ -1746,28 +1417,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), 1);
         EasyMock.expectLastCall().once();
 
-        // Expect the calls twice: setupTestEnvironment() and
-        // teardownTestEnvironment()
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetupAndTeardown(mockDevice);
 
         mockListener.testStarted(EasyMock.eq(testId));
         EasyMock.expectLastCall().once();
@@ -2150,10 +1800,7 @@ public class DeqpTestRunnerTest extends TestCase {
         deqpTest.setDevice(mockDevice);
         deqpTest.setRunUtil(mockRunUtil);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQuery(
             mockDevice,
@@ -2167,16 +1814,7 @@ public class DeqpTestRunnerTest extends TestCase {
 
         mockListener.testRunStarted(getTestId(deqpTest), 1);
         EasyMock.expectLastCall().once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetup(mockDevice);
         mockListener.testRunEnded(
             EasyMock.anyLong(), EasyMock.<HashMap<String, Metric>>anyObject());
         EasyMock.expectLastCall().once();
@@ -2217,36 +1855,12 @@ public class DeqpTestRunnerTest extends TestCase {
             ITestInvocationListener mockListener =
                 EasyMock.createStrictMock(ITestInvocationListener.class);
             IDevice mockIDevice = EasyMock.createMock(IDevice.class);
-            int version = 3 << 16;
-            EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-                .andReturn(Integer.toString(version))
-                .atLeastOnce();
+            expectGlVersion(mockDevice, 3, 0);
 
             mockListener.testRunStarted(getTestId(shard), shardTests.size());
             EasyMock.expectLastCall().once();
 
-            // Expect the calls twice: setupTestEnvironment() and
-            // teardownTestEnvironment()
-            EasyMock
-                .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                    "settings delete global angle_gl_driver_selection_pkgs")))
-                .andReturn("")
-                .once();
-            EasyMock
-                .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                    "settings delete global angle_gl_driver_selection_values")))
-                .andReturn("")
-                .once();
-            EasyMock
-                .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                    "settings delete global angle_gl_driver_selection_pkgs")))
-                .andReturn("")
-                .once();
-            EasyMock
-                .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                    "settings delete global angle_gl_driver_selection_values")))
-                .andReturn("")
-                .once();
+            expectAngleSetupAndTeardown(mockDevice);
 
             expectRenderConfigQuery(mockDevice, 3, 0);
 
@@ -2339,37 +1953,11 @@ public class DeqpTestRunnerTest extends TestCase {
             new TestDescription("dEQP-GLES3.interrupt", "test");
         final String testPath = "dEQP-GLES3.interrupt.test";
         final String testTrie = "{dEQP-GLES3{interrupt{test}}}";
-        final String output =
-            "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=2014.x\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseId\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=0xcafebabe\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=targetName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=android\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=" +
-            testPath + "\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Fail\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Fail\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_CODE: 0\r\n";
 
         Collection<TestDescription> tests = new ArrayList<TestDescription>();
         tests.add(testId);
+
+        final String output = buildTestProcessOutput(tests, "Fail", "Fail");
 
         ITestInvocationListener mockListener =
             EasyMock.createStrictMock(ITestInvocationListener.class);
@@ -2382,10 +1970,7 @@ public class DeqpTestRunnerTest extends TestCase {
         deqpTest.setDevice(mockDevice);
         deqpTest.setRunUtil(mockRunUtil);
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQuery(
             mockDevice,
@@ -2396,13 +1981,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockRunUtil.sleep(0);
         EasyMock.expectLastCall().once();
 
-        String commandLine = String.format(
-            "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                + "--deqp-screen-rotation=unspecified "
-                + "--deqp-surface-type=window "
-                + "--deqp-log-images=disable "
-                + "--deqp-watchdog=enable",
-            APP_DIR + CASE_LIST_FILE_NAME);
+        String commandLine = getCommandLine();
 
         runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie,
                                         commandLine, output);
@@ -2410,16 +1989,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), 1);
         EasyMock.expectLastCall().once();
 
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetup(mockDevice);
 
         mockListener.testStarted(EasyMock.eq(testId));
         EasyMock.expectLastCall().once();
@@ -2447,86 +2017,6 @@ public class DeqpTestRunnerTest extends TestCase {
     }
 
     public void testRuntimeHint_optionSet() throws Exception {
-        /* MultiLineReceiver expects "\r\n" line ending. */
-        final String output =
-            "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=2014.x\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=releaseId\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=0xcafebabe\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Name=targetName\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=SessionInfo\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-SessionInfo-Value=android\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            +
-            "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.info.vendor\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            +
-            "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.info.renderer\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            +
-            "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.info.version\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            +
-            "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.info.shading_language_version\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            +
-            "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.info.extensions\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=BeginTestCase\r\n"
-            +
-            "INSTRUMENTATION_STATUS: dEQP-BeginTestCase-TestCasePath=dEQP-GLES3.info.render_target\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Code=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-TestCaseResult-Details=Pass\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=TestCaseResult\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndTestCase\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_STATUS: dEQP-EventType=EndSession\r\n"
-            + "INSTRUMENTATION_STATUS_CODE: 0\r\n"
-            + "INSTRUMENTATION_CODE: 0\r\n";
-
         final TestDescription[] testIds = {
             new TestDescription("dEQP-GLES3.info", "vendor"),
             new TestDescription("dEQP-GLES3.info", "renderer"),
@@ -2556,6 +2046,7 @@ public class DeqpTestRunnerTest extends TestCase {
             tests.add(id);
         }
 
+        final String output = buildTestProcessOutput(tests);
         DeqpTestRunner deqpTest = buildGlesTestRunner(3, 0, tests, mTestsDir);
         OptionSetter setter = new OptionSetter(deqpTest);
         final long runtimeMs = 123456;
@@ -2566,20 +2057,11 @@ public class DeqpTestRunnerTest extends TestCase {
         // Try running the tests as well. The unit tests do not set the hint be
         // default, so that case is covered.
 
-        int version = 3 << 16;
-        EasyMock.expect(mockDevice.getProperty("ro.opengles.version"))
-            .andReturn(Integer.toString(version))
-            .atLeastOnce();
+        expectGlVersion(mockDevice, 3, 0);
 
         expectRenderConfigQuery(mockDevice, 3, 0);
 
-        String commandLine = String.format(
-            "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                + "--deqp-screen-rotation=unspecified "
-                + "--deqp-surface-type=window "
-                + "--deqp-log-images=disable "
-                + "--deqp-watchdog=enable",
-            APP_DIR + CASE_LIST_FILE_NAME);
+        String commandLine = getCommandLine();
 
         runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie,
                                         commandLine, output);
@@ -2587,28 +2069,7 @@ public class DeqpTestRunnerTest extends TestCase {
         mockListener.testRunStarted(getTestId(deqpTest), testPaths.length);
         EasyMock.expectLastCall().once();
 
-        // Expect the calls twice: setupTestEnvironment() and
-        // teardownTestEnvironment()
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_pkgs")))
-            .andReturn("")
-            .once();
-        EasyMock
-            .expect(mockDevice.executeShellCommand(EasyMock.eq(
-                "settings delete global angle_gl_driver_selection_values")))
-            .andReturn("")
-            .once();
+        expectAngleSetupAndTeardown(mockDevice);
 
         for (int i = 0; i < testPaths.length; i++) {
             mockListener.testStarted(EasyMock.eq(testIds[i]));
@@ -2685,13 +2146,7 @@ public class DeqpTestRunnerTest extends TestCase {
                                                  IDevice mockIDevice,
                                                  final String output)
         throws Exception {
-        String cmd = String.format(
-            "--deqp-caselist-file=%s --deqp-gl-config-name=rgba8888d24s8 "
-                + "--deqp-screen-rotation=unspecified "
-                + "--deqp-surface-type=window "
-                + "--deqp-log-images=disable "
-                + "--deqp-watchdog=enable",
-            APP_DIR + CASE_LIST_FILE_NAME);
+        String cmd = getCommandLine();
         runInstrumentationLineAndAnswer(mockDevice, mockIDevice, null, cmd,
                                         output);
     }
@@ -2727,8 +2182,7 @@ public class DeqpTestRunnerTest extends TestCase {
             AbiUtils.createAbiFlag(ABI.getName()), APP_DIR + LOG_FILE_NAME, cmd,
             false, INSTRUMENTATION_NAME);
 
-        EasyMock.expect(mockDevice.getIDevice()).andReturn(mockIDevice);
-        mockIDevice.executeShellCommand(
+        mockDevice.executeShellV2CommandNoRecovery(
             EasyMock.eq(command), EasyMock.<IShellOutputReceiver>notNull(),
             EasyMock.anyLong(), EasyMock.isA(TimeUnit.class));
 
@@ -2912,5 +2366,336 @@ public class DeqpTestRunnerTest extends TestCase {
             buildGlesTestRunner(3, 0, allTests, mTestsDir);
         deqpTest.addIncludeFilter("dEQP-GLES3.pick_me.yes");
         testFiltering(deqpTest, expectedTrie, activeTests);
+    }
+
+    private static int calculateDeqpLevel(int year, int month, int day) {
+        return (year << 16) + (month << 8) + day;
+    }
+
+    private static int calculateVulkanVersion(int variant, int major, int minor, int patch) {
+        return (variant << 29) | (major << 22) | (minor << 12) | patch;
+    }
+
+    private void runDeqpLevelTest(int deqpLevel, boolean isHandheld, boolean enableNonHandheld, boolean expectSuccess) throws Exception {
+        // Define the target test and a future caselist file date (2025).
+        final TestDescription testId = new TestDescription("dEQP-GLES3.info", "version");
+        final String testTrie = "{dEQP-GLES3{info{version}}}";
+        final String caselistFile = "dEQP-GLES3-main-2025-03-01.txt";
+
+        // Expected output from the simulated instrumentation run, indicating a successful pass.
+        final String expectedInstrumentationOutput = buildTestProcessOutput(Collections.singletonList(testId));
+
+        // Initialize mocks.
+        ITestDevice mockDevice = EasyMock.createMock(ITestDevice.class);
+        ITestInvocationListener mockListener = EasyMock.createStrictMock(ITestInvocationListener.class);
+        IDevice mockIDevice = EasyMock.createMock(IDevice.class);
+
+        // Write the test case into the caselist file.
+        String testlist = testId.getClassName() + "." + testId.getTestName() + "\n";
+        FileUtil.writeToFile(testlist, new File(mTestsDir, caselistFile));
+
+        // Configure the DeqpTestRunner.
+        DeqpTestRunner deqpTest = new DeqpTestRunner();
+        OptionSetter setter = new OptionSetter(deqpTest);
+        setter.setOptionValue("deqp-package", "dEQP-GLES3");
+        setter.setOptionValue("deqp-gl-config-name", "rgba8888d24s8");
+        setter.setOptionValue("deqp-caselist-file", caselistFile);
+        if (enableNonHandheld) {
+            setter.setOptionValue("enable-deqp-outside-grf-non-handheld", "true");
+        }
+        deqpTest.setAbi(ABI);
+        deqpTest.setBuildHelper(getMockBuildHelper(mTestsDir));
+
+        // Mock basic OpenGL ES version requirement.
+        expectGlVersion(mockDevice, 3, 0);
+
+        String featureString = "feature:" + DeqpTestRunner.FEATURE_OPENGLES_DEQP_LEVEL + "=" + deqpLevel;
+        if (isHandheld) {
+            featureString = "feature:" + DeqpTestRunner.FEATURE_TOUCHSCREEN + "\n" + featureString;
+        }
+        EasyMock.expect(mockDevice.executeShellCommand("pm list features")).andReturn(featureString);
+
+        if (expectSuccess) {
+            // Setup mock expectations for environment preparation and cleanup.
+            expectAngleSetupAndTeardown(mockDevice);
+
+            // Mock the renderability query.
+            expectRenderConfigQuery(mockDevice, 3, 0);
+
+            // Define the exact command line expected to be executed on the device.
+            String commandLine = getCommandLine();
+
+            runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie, commandLine, expectedInstrumentationOutput);
+        }
+
+        mockListener.testRunStarted(getTestId(deqpTest), 1);
+        EasyMock.expectLastCall().once();
+        mockListener.testStarted(EasyMock.eq(testId));
+        EasyMock.expectLastCall().once();
+
+        if (!expectSuccess) {
+            mockListener.testIgnored(EasyMock.eq(testId));
+            EasyMock.expectLastCall().once();
+        }
+
+        mockListener.testEnded(EasyMock.eq(testId), EasyMock.<HashMap<String, Metric>>notNull());
+        EasyMock.expectLastCall().once();
+        mockListener.testRunEnded(EasyMock.anyLong(), EasyMock.<HashMap<String, Metric>>notNull());
+        EasyMock.expectLastCall().once();
+
+        EasyMock.replay(mockDevice, mockIDevice, mockListener);
+
+        // Execute the test runner.
+        deqpTest.setDevice(mockDevice);
+        deqpTest.run(mockListener);
+
+        // Verify all expected mock calls were made.
+        EasyMock.verify(mockListener, mockDevice, mockIDevice);
+    }
+
+    /**
+     * Tests that a handheld device with a dEQP level of 2023 or higher will unconditionally run tests
+     * from a future caselist.
+     * <p>
+     * This verifies the Google Requirements Freeze (GRF) override policy. Devices claiming a dEQP level
+     * of {@link DeqpTestRunner#DEQP_LEVEL_U_2023} or higher should execute the test cases even if the
+     * provided caselist date (e.g., 2025) is newer than the device's claimed level, provided the device
+     * is considered "handheld" (has a touchscreen).
+     *
+     * @throws Exception if an error occurs during mock setup or test execution
+     */
+    public void testRun_deqpLevel2023UnconditionalHandheld() throws Exception {
+        final int deqpLevel2023 = calculateDeqpLevel(2023, 3, 1);
+        runDeqpLevelTest(deqpLevel2023, true /* handheld */, false /* enableNonHandheld */, true /* expectSuccess */);
+    }
+
+    /**
+     * Tests that a non-handheld device with a dEQP level of 2023 or higher will unconditionally run tests
+     * from a future caselist when the {@code enable-deqp-non-handheld} option is enabled.
+     * <p>
+     * This verifies that the GRF override policy (normally restricted to handheld devices) can be forced
+     * to apply to non-handheld devices (devices without a touchscreen) by setting the runner option
+     * {@code enable-deqp-non-handheld} to true.
+     *
+     * @throws Exception if an error occurs during mock setup or test execution
+     */
+    public void testRun_deqpLevel2023UnconditionalNonHandheld() throws Exception {
+        final int deqpLevel2023 = calculateDeqpLevel(2023, 3, 1);
+        runDeqpLevelTest(deqpLevel2023, false /* handheld */, true /* enableNonHandheld */, true /* expectSuccess */);
+    }
+
+    /**
+     * Tests that a device with a dEQP level of 2022 or below correctly skips tests from a future caselist.
+     * <p>
+     * This verifies that the GRF override policy is *not* triggered for older devices. If a device claims
+     * a dEQP level (e.g., 2022) that is older than the requirement for the provided caselist date (e.g., 2025),
+     * and the device does not meet the 2023 GRF threshold, the tests should be bypassed and reported as ignored
+     * rather than being executed.
+     *
+     * @throws Exception if an error occurs during mock setup or test execution
+     */
+    public void testRun_deqpLevel2022FutureCaselistIgnored() throws Exception {
+        final int deqpLevel2022 = calculateDeqpLevel(2022, 3, 1);
+        runDeqpLevelTest(deqpLevel2022, true /* handheld */, false /* enableNonHandheld */, false /* expectSuccess */);
+    }
+
+    private void runSpecificOptionsTest(String specificLevel, boolean countOnly, boolean expectMatch) throws Exception {
+        final TestDescription testId = new TestDescription("dEQP-GLES3.info", "version");
+        final String caselistFile = "dEQP-GLES3-main-2025-03-01.txt";
+        final String testTrie = "{dEQP-GLES3{info{version}}}";
+
+        final String expectedInstrumentationOutput = buildTestProcessOutput(Collections.singletonList(testId));
+        ITestDevice mockDevice = EasyMock.createMock(ITestDevice.class);
+        ITestInvocationListener mockListener = EasyMock.createStrictMock(ITestInvocationListener.class);
+        IDevice mockIDevice = EasyMock.createMock(IDevice.class);
+
+        String testlist = testId.getClassName() + "." + testId.getTestName() + "\n";
+        FileUtil.writeToFile(testlist, new File(mTestsDir, caselistFile));
+
+        DeqpTestRunner deqpTest = new DeqpTestRunner();
+        OptionSetter setter = new OptionSetter(deqpTest);
+        setter.setOptionValue("deqp-package", "dEQP-GLES3");
+        setter.setOptionValue("deqp-gl-config-name", "rgba8888d24s8");
+        setter.setOptionValue("deqp-caselist-file", caselistFile);
+        if (specificLevel != null) {
+            setter.setOptionValue("run-specific-deqp-level", specificLevel);
+        }
+        if (countOnly) {
+            setter.setOptionValue("deqp-tests-count-only", "true");
+        }
+        deqpTest.setAbi(ABI);
+        deqpTest.setBuildHelper(getMockBuildHelper(mTestsDir));
+
+        if (!countOnly) {
+            expectGlVersion(mockDevice, 3, 0);
+
+            if (expectMatch) {
+                expectAngleSetupAndTeardown(mockDevice);
+
+                expectRenderConfigQuery(mockDevice, 3, 0);
+
+                String commandLine = getCommandLine();
+
+                runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie, commandLine, expectedInstrumentationOutput);
+            }
+
+            mockListener.testRunStarted(getTestId(deqpTest), 1);
+            EasyMock.expectLastCall().once();
+            mockListener.testStarted(EasyMock.eq(testId));
+            EasyMock.expectLastCall().once();
+
+            if (!expectMatch) {
+                mockListener.testIgnored(EasyMock.eq(testId));
+                EasyMock.expectLastCall().once();
+            }
+
+            mockListener.testEnded(EasyMock.eq(testId), EasyMock.<HashMap<String, Metric>>notNull());
+            EasyMock.expectLastCall().once();
+            mockListener.testRunEnded(EasyMock.anyLong(), EasyMock.<HashMap<String, Metric>>notNull());
+            EasyMock.expectLastCall().once();
+        }
+
+        EasyMock.replay(mockDevice, mockIDevice, mockListener);
+
+        deqpTest.setDevice(mockDevice);
+        deqpTest.run(mockListener);
+
+        if (countOnly || !expectMatch) {
+            EasyMock.verify(mockListener, mockDevice);
+        } else {
+            EasyMock.verify(mockListener, mockDevice, mockIDevice);
+        }
+    }
+
+    /**
+     * Tests that custom configuration options are correctly copied to new runner shards
+     * when a {@link DeqpTestRunner} is split for parallel execution.
+     * <p>
+     * This ensures that any command-line arguments (like specific dEQP levels or count-only flags)
+     * passed to the original runner are preserved in the individual shard runners.
+     *
+     * @throws Exception if an error occurs during runner setup, reflection, or test execution
+     */
+    public void testCopyOptions() throws Exception {
+        // Create a minimal set of dummy tests to allow the runner to be initialized
+        Collection<TestDescription> tests = Collections.singletonList(
+            new TestDescription("dEQP-GLES3.info", "version")
+        );
+
+        // Initialize the main DeqpTestRunner and set our custom command-line options
+        DeqpTestRunner runner = buildGlesTestRunner(3, 0, tests, mTestsDir);
+        OptionSetter setter = new OptionSetter(runner);
+        setter.setOptionValue("run-specific-deqp-level", "2020");
+        setter.setOptionValue("deqp-tests-count-only", "true");
+
+        // Trigger the sharding process, which creates new runner instances based on the original
+        ArrayList<IRemoteTest> shards = (ArrayList<IRemoteTest>)runner.split();
+        assertNotNull(shards);
+        assertEquals(1, shards.size());
+
+        DeqpTestRunner shard = (DeqpTestRunner)shards.get(0);
+
+        assertEquals("2020", shard.getRunSpecificDeqpLevel());
+        assertTrue(shard.getDeqpTestsCountOnly());
+    }
+
+    /**
+     * Verifies that setting the 'deqp-tests-count-only' flag successfully prevents the
+     * actual execution of dEQP tests.
+     * <p>
+     * When this flag is true, the test runner is expected to parse the test list and count
+     * the tests, but completely abort before communicating with the device instrumentation
+     * or sending any execution events to the test listener.
+     *
+     * @throws Exception if an error occurs during mock setup or test execution
+     */
+    public void testRun_deqpTestsCountOnly() throws Exception {
+        runSpecificOptionsTest(null, true, false);
+    }
+
+    /**
+     * Verifies that the test runner executes the dEQP caselist normally when the user forces
+     * execution for a specific year and that year matches the year embedded in the caselist filename.
+     * <p>
+     * This tests the 'run-specific-deqp-level' flag. In this scenario, we enforce the level to 2025
+     * and use a caselist file named for 2025. This should bypass standard device capability checks
+     * and directly run the tests.
+     *
+     * @throws Exception if an error occurs during mock setup or test execution
+     */
+    public void testRun_runSpecificDeqpLevelMatch() throws Exception {
+        runSpecificOptionsTest("2025", false, true);
+    }
+
+    /**
+     * Verifies that the test runner explicitly skips and ignores tests when the user forces
+     * execution for a specific year, but that year does NOT match the year embedded in the
+     * caselist filename.
+     * <p>
+     * This tests the mismatch scenario of the 'run-specific-deqp-level' flag. In this case,
+     * we force the level to 2024, but provide a caselist for 2025. The runner is expected
+     * to safely bypass the execution and report the tests as ignored.
+     *
+     * @throws Exception if an error occurs during mock setup or test execution
+     */
+    public void testRun_runSpecificDeqpLevelMismatch() throws Exception {
+        runSpecificOptionsTest("2024", false, false);
+    }
+
+    /**
+     * Test Vulkan tests on device with Vulkan supported.
+     */
+    public void testRun_vulkanSupported() throws Exception {
+        final TestDescription testId = new TestDescription("dEQP-VK.info", "version");
+        final String caselistFile = "dEQP-VK-main-2025-03-01.txt";
+        final String testTrie = "{dEQP-VK{info{version}}}";
+
+        final String expectedInstrumentationOutput = buildTestProcessOutput(Collections.singletonList(testId));
+
+        ITestDevice mockDevice = EasyMock.createMock(ITestDevice.class);
+        ITestInvocationListener mockListener = EasyMock.createStrictMock(ITestInvocationListener.class);
+        IDevice mockIDevice = EasyMock.createMock(IDevice.class);
+
+        String testlist = testId.getClassName() + "." + testId.getTestName() + "\n";
+        FileUtil.writeToFile(testlist, new File(mTestsDir, caselistFile));
+
+        DeqpTestRunner deqpTest = new DeqpTestRunner();
+        OptionSetter setter = new OptionSetter(deqpTest);
+        setter.setOptionValue("deqp-package", "dEQP-VK");
+        setter.setOptionValue("deqp-caselist-file", caselistFile);
+        deqpTest.setAbi(ABI);
+        deqpTest.setBuildHelper(getMockBuildHelper(mTestsDir));
+
+
+        final int deqpLevel2025 = calculateDeqpLevel(2025, 3, 1);
+        final int vulkanHardwareVersion = calculateVulkanVersion(0, 1, 4, 0);
+        expectVulkanVersion(mockDevice, deqpLevel2025, vulkanHardwareVersion);
+
+        expectAngleSetupAndTeardown(mockDevice);
+
+        String commandLine = String.format(
+            "--deqp-caselist-file=%s --deqp-screen-rotation=unspecified "
+                + "--deqp-surface-type=window --deqp-log-images=disable "
+                + "--deqp-watchdog=enable",
+            APP_DIR + CASE_LIST_FILE_NAME);
+
+        runInstrumentationLineAndAnswer(mockDevice, mockIDevice, testTrie, commandLine, expectedInstrumentationOutput);
+
+        mockListener.testRunStarted(getTestId(deqpTest), 1);
+        EasyMock.expectLastCall().once();
+        mockListener.testStarted(EasyMock.eq(testId));
+        EasyMock.expectLastCall().once();
+
+        mockListener.testEnded(EasyMock.eq(testId), EasyMock.<HashMap<String, Metric>>notNull());
+        EasyMock.expectLastCall().once();
+        mockListener.testRunEnded(EasyMock.anyLong(), EasyMock.<HashMap<String, Metric>>notNull());
+        EasyMock.expectLastCall().once();
+
+        EasyMock.replay(mockDevice, mockIDevice, mockListener);
+
+        deqpTest.setDevice(mockDevice);
+        deqpTest.run(mockListener);
+
+        EasyMock.verify(mockListener, mockDevice, mockIDevice);
     }
 }

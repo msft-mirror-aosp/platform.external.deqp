@@ -23,6 +23,7 @@
  *//*--------------------------------------------------------------------*/
 
 #include "vktDGCGraphicsDrawTestsExt.hpp"
+#include "util/vktShaderObjectUtil.hpp"
 #include "vkCmdUtil.hpp"
 #include "vktTestCase.hpp"
 #include "vktDGCUtilCommon.hpp"
@@ -1330,20 +1331,21 @@ tcu::TestStatus DGCDrawInstance::iterate(void)
     if (m_params.isShaderObjects())
     {
         vertNormalShader = maybeCreateShader(ctx.vkd, ctx.device, binaries, "vert_normal", VK_SHADER_STAGE_VERTEX_BIT,
-                                             nullptr, tessFeature, geomFeature);
+                                             &pcRange, tessFeature, geomFeature);
         vertFlipShader   = maybeCreateShader(ctx.vkd, ctx.device, binaries, "vert_flip", VK_SHADER_STAGE_VERTEX_BIT,
-                                             nullptr, tessFeature, geomFeature);
+                                             &pcRange, tessFeature, geomFeature);
         tescNormalShader =
             maybeCreateShader(ctx.vkd, ctx.device, binaries, "tesc_normal", VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
-                              nullptr, tessFeature, geomFeature);
-        tescFlipShader   = maybeCreateShader(ctx.vkd, ctx.device, binaries, "tesc_flip",
-                                             VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, nullptr, tessFeature, geomFeature);
+                              &pcRange, tessFeature, geomFeature);
+        tescFlipShader =
+            maybeCreateShader(ctx.vkd, ctx.device, binaries, "tesc_flip", VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
+                              &pcRange, tessFeature, geomFeature);
         teseShader       = maybeCreateShader(ctx.vkd, ctx.device, binaries, "tese",
-                                             VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, nullptr, tessFeature, geomFeature);
+                                             VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, &pcRange, tessFeature, geomFeature);
         geomNormalShader = maybeCreateShader(ctx.vkd, ctx.device, binaries, "geom_normal", VK_SHADER_STAGE_GEOMETRY_BIT,
-                                             nullptr, tessFeature, geomFeature);
+                                             &pcRange, tessFeature, geomFeature);
         geomFlipShader   = maybeCreateShader(ctx.vkd, ctx.device, binaries, "geom_flip", VK_SHADER_STAGE_GEOMETRY_BIT,
-                                             nullptr, tessFeature, geomFeature);
+                                             &pcRange, tessFeature, geomFeature);
         fragNormalShader = maybeCreateShader(ctx.vkd, ctx.device, binaries, "frag_normal", VK_SHADER_STAGE_FRAGMENT_BIT,
                                              &pcRange, tessFeature, geomFeature);
         fragAltShader    = maybeCreateShader(ctx.vkd, ctx.device, binaries, "frag_alt", VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -1738,9 +1740,9 @@ tcu::TestStatus DGCDrawInstance::iterate(void)
         if (m_params.isShaderObjects())
         {
             // Bind state for shader objects. This is needed with and without execution sets.
-            bindShaderObjectState(ctx.vkd, getDeviceCreationExtensions(m_context), recCmdBuffer, viewports, scissors,
-                                  primitiveTopology, patchControlPoints, &vertexInputStateCreateInfo, nullptr, nullptr,
-                                  nullptr, nullptr);
+            vkt::shaderobjutil::bindShaderObjectState(
+                ctx.vkd, vkt::shaderobjutil::getDeviceCreationExtensions(m_context), recCmdBuffer, viewports, scissors,
+                primitiveTopology, patchControlPoints, &vertexInputStateCreateInfo, nullptr, nullptr, nullptr, nullptr);
         }
 
         if (isIndexed(m_params.testType) || m_params.testType == TestType::DRAW_SIMPLE)
@@ -1818,7 +1820,7 @@ tcu::TestStatus DGCDrawInstance::iterate(void)
     auto &log                  = m_context.getTestContext().getLog();
     const float thresholdValue = 0.005f; // 1/255 < 0.005 < 2/255
     const tcu::Vec4 threshold(thresholdValue, 0.0f, 0.0f, 0.0f);
-    if (!tcu::floatThresholdCompare(log, "Result", "", reference, result, threshold, tcu::COMPARE_LOG_EVERYTHING))
+    if (!tcu::floatThresholdCompare(log, "Result", "", reference, result, threshold, tcu::COMPARE_LOG_ON_ERROR))
         TCU_FAIL("Unexpected results in color buffer; check log for details");
 
     return tcu::TestStatus::pass("Pass");

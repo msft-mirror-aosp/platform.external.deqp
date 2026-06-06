@@ -1060,20 +1060,30 @@ VkSemaphoreSubmitInfo makeCommonSemaphoreSubmitInfo(VkSemaphore semaphore, uint6
 
 VkDependencyInfo makeCommonDependencyInfo(const VkMemoryBarrier2 *pMemoryBarrier,
                                           const VkBufferMemoryBarrier2 *pBufferMemoryBarrier,
-                                          const VkImageMemoryBarrier2 *pImageMemoryBarrier, bool eventDependency)
+                                          const VkImageMemoryBarrier2 *pImageMemoryBarrier, bool eventDependency,
+                                          bool useAllStages)
 {
+    VkDependencyFlags dependencyFlags = 0u;
+    if (!eventDependency)
+        dependencyFlags |= VK_DEPENDENCY_BY_REGION_BIT;
+#ifndef CTS_USES_VULKANSC
+    if (useAllStages)
+        dependencyFlags |= VK_DEPENDENCY_QUEUE_FAMILY_OWNERSHIP_TRANSFER_USE_ALL_STAGES_BIT_KHR;
+#else
+    DE_UNREF(useAllStages);
+#endif // CTS_USES_VULKANSC
+
     return {
 #ifndef CTS_USES_VULKANSC
         VK_STRUCTURE_TYPE_DEPENDENCY_INFO, // VkStructureType                    sType
 #else
-        VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR,            // VkStructureType                    sType
-#endif           // CTS_USES_VULKANSC
-        nullptr, // const void*                        pNext
-        eventDependency ?
-            (VkDependencyFlags)0u :
-            (VkDependencyFlags)VK_DEPENDENCY_BY_REGION_BIT, // VkDependencyFlags                dependencyFlags
-        !!pMemoryBarrier,                                   // uint32_t                            memoryBarrierCount
-        pMemoryBarrier,                                     // const VkMemoryBarrier2KHR*        pMemoryBarriers
+        VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR, // VkStructureType                    sType
+#endif // CTS_USES_VULKANSC
+
+        nullptr,                // const void*                        pNext
+        dependencyFlags,        // VkDependencyFlags                dependencyFlags
+        !!pMemoryBarrier,       // uint32_t                            memoryBarrierCount
+        pMemoryBarrier,         // const VkMemoryBarrier2KHR*        pMemoryBarriers
         !!pBufferMemoryBarrier, // uint32_t                            bufferMemoryBarrierCount
         pBufferMemoryBarrier,   // const VkBufferMemoryBarrier2KHR* pBufferMemoryBarriers
         !!pImageMemoryBarrier,  // uint32_t                            imageMemoryBarrierCount
@@ -1148,21 +1158,31 @@ const vk::DeviceInterface &getSyncDeviceInterface(de::MovePtr<VideoDevice> &devi
         return device->getDeviceDriver();
 }
 
-uint32_t getSyncQueueFamilyIndex(de::MovePtr<VideoDevice> &device, Context &context)
+uint32_t getSyncQueueFamilyIndex(de::MovePtr<VideoDevice> &device, Context &context, bool computeQueue)
 {
     if (!device)
-        return context.getUniversalQueueFamilyIndex();
-    else
-        return device->getQueueFamilyVideo();
+        return (computeQueue ? context.getComputeQueueFamilyIndex() : context.getUniversalQueueFamilyIndex());
+
+    DE_ASSERT(!computeQueue);
+    return device->getQueueFamilyVideo();
 }
 
-vk::VkQueue getSyncQueue(de::MovePtr<VideoDevice> &device, Context &context)
+vk::VkQueue getSyncQueue(de::MovePtr<VideoDevice> &device, Context &context, bool computeQueue)
 {
     if (!device)
-        return context.getUniversalQueue();
-    else
-        return getDeviceQueue(device->getDeviceDriver(), device->getDeviceSupportingQueue(),
-                              device->getQueueFamilyVideo(), 0u);
+        return (computeQueue ? context.getComputeQueue() : context.getUniversalQueue());
+
+    DE_ASSERT(!computeQueue);
+    return getDeviceQueue(device->getDeviceDriver(), device->getDeviceSupportingQueue(), device->getQueueFamilyVideo(),
+                          0u);
+}
+
+bool resourceSupportsComputeQueue(const ResourceDescription &resource)
+{
+    if (resource.type == RESOURCE_TYPE_IMAGE &&
+        (resource.imageAspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)))
+        return false;
+    return true;
 }
 
 } // namespace synchronization

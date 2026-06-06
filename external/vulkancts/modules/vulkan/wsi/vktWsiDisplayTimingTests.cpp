@@ -433,6 +433,7 @@ private:
     const CustomInstance m_instance;
     const vk::InstanceDriver &m_vki;
     const vk::VkPhysicalDevice m_physicalDevice;
+    const vk::wsi::Type m_wsiType;
     const de::UniquePtr<vk::wsi::Display> m_nativeDisplay;
     const de::UniquePtr<vk::wsi::Window> m_nativeWindow;
     const vk::Unique<vk::VkSurfaceKHR> m_surface;
@@ -581,6 +582,7 @@ DisplayTimingTestInstance::DisplayTimingTestInstance(Context &context, const Tes
     , m_instance(createInstanceWithWsi(context, m_instanceExtensions, testConfig.wsiType))
     , m_vki(m_instance.getDriver())
     , m_physicalDevice(vk::chooseDevice(m_vki, m_instance, context.getTestContext().getCommandLine()))
+    , m_wsiType(testConfig.wsiType)
     , m_nativeDisplay(createDisplay(context.getTestContext().getPlatform().getVulkanPlatform(), m_instanceExtensions,
                                     testConfig.wsiType))
     , m_nativeWindow(createWindow(*m_nativeDisplay, tcu::Nothing))
@@ -637,7 +639,7 @@ void DisplayTimingTestInstance::initSwapchainResources(void)
     const uint32_t imageHeight     = m_swapchainConfig.imageExtent.height;
     const vk::VkFormat imageFormat = m_swapchainConfig.imageFormat;
 
-    m_swapchain       = vk::createSwapchainKHR(m_vkd, *m_device, &m_swapchainConfig);
+    m_swapchain       = createWsiSwapchain(m_wsiType, m_vkd, *m_device, &m_swapchainConfig);
     m_swapchainImages = vk::wsi::getSwapchainImages(m_vkd, *m_device, *m_swapchain);
     m_isFirst.resize(m_swapchainImages.size(), true);
 
@@ -732,10 +734,12 @@ vector<vk::VkPastPresentationTimingGOOGLE> getPastPresentationTiming(const vk::D
 void DisplayTimingTestInstance::render(void)
 {
     const uint64_t foreverNs = ~0x0ull;
-    const vk::VkFence fence  = m_fences[m_frameNdx % m_fences.size()];
-    const uint32_t width     = m_swapchainConfig.imageExtent.width;
-    const uint32_t height    = m_swapchainConfig.imageExtent.height;
-    tcu::TestLog &log        = m_context.getTestContext().getLog();
+    // VUID-vkAcquireNextImageKHR-surface-07783
+    const uint64_t kAcquireImageTimeout = 10000000000ul;
+    const vk::VkFence fence             = m_fences[m_frameNdx % m_fences.size()];
+    const uint32_t width                = m_swapchainConfig.imageExtent.width;
+    const uint32_t height               = m_swapchainConfig.imageExtent.height;
+    tcu::TestLog &log                   = m_context.getTestContext().getLog();
 
     // Throttle execution
     if (m_frameNdx >= m_fences.size())
@@ -753,8 +757,8 @@ void DisplayTimingTestInstance::render(void)
     uint32_t imageIndex;
 
     // Acquire next image
-    VK_CHECK(m_vkd.acquireNextImageKHR(*m_device, *m_swapchain, foreverNs, currentAcquireSemaphore, VK_NULL_HANDLE,
-                                       &imageIndex));
+    VK_CHECK(m_vkd.acquireNextImageKHR(*m_device, *m_swapchain, kAcquireImageTimeout, currentAcquireSemaphore,
+                                       VK_NULL_HANDLE, &imageIndex));
 
     // Create command buffer
     m_commandBuffers[m_frameNdx % m_commandBuffers.size()] =
@@ -927,7 +931,8 @@ void DisplayTimingTestInstance::render(void)
         else
         {
             desiredPresentTime = m_prevDesiredPresentTime + m_targetIPD;
-            if ((presentTime.presentID == 80) && (m_swapchainConfig.presentMode != vk::VK_PRESENT_MODE_MAILBOX_KHR))
+            if ((presentTime.presentID == 80) && (m_swapchainConfig.presentMode != vk::VK_PRESENT_MODE_MAILBOX_KHR) &&
+                (m_swapchainConfig.presentMode != vk::VK_PRESENT_MODE_FIFO_LATEST_READY_KHR))
             {
                 // Test if desiredPresentTime is 1 second earlier (i.e. before the previous image could have been presented)
                 presentTime.desiredPresentTime -= SECOND;
@@ -1089,6 +1094,7 @@ void createDisplayTimingTests(tcu::TestCaseGroup *testGroup, vk::wsi::Type wsiTy
         {vk::VK_PRESENT_MODE_FIFO_RELAXED_KHR, "fifo_relaxed"},
         {vk::VK_PRESENT_MODE_IMMEDIATE_KHR, "immediate"},
         {vk::VK_PRESENT_MODE_MAILBOX_KHR, "mailbox"},
+        {vk::VK_PRESENT_MODE_FIFO_LATEST_READY_KHR, "fifo_latest_ready"},
     };
 
     for (size_t presentModeNdx = 0; presentModeNdx < DE_LENGTH_OF_ARRAY(presentModes); presentModeNdx++)

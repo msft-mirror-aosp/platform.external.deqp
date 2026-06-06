@@ -52,6 +52,7 @@ import com.android.tradefed.util.FileUtil;
 import com.android.tradefed.util.IRunUtil;
 import com.android.tradefed.util.RunInterruptedException;
 import com.android.tradefed.util.RunUtil;
+import com.google.common.annotations.VisibleForTesting;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -71,6 +72,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -106,14 +108,28 @@ public class DeqpTestRunner
         "android.hardware.vulkan.level";
     public static final String FEATURE_VULKAN_DEQP_LEVEL =
         "android.software.vulkan.deqp.level";
+    public static final String FEATURE_VULKAN_HARDWARE_VERSION =
+        "android.hardware.vulkan.version";
     public static final String FEATURE_OPENGLES_DEQP_LEVEL =
         "android.software.opengles.deqp.level";
+
+    public static final String FEATURE_TOUCHSCREEN =
+        "android.hardware.touchscreen";
+    public static final String FEATURE_LEANBACK =
+        "android.software.leanback";
+    public static final String FEATURE_WATCH =
+        "android.hardware.type.watch";
+    public static final String FEATURE_AUTOMOTIVE =
+        "android.hardware.type.automotive";
+    public static final String FEATURE_PC =
+        "android.hardware.type.pc";
 
     private static final int TESTCASE_BATCH_LIMIT = 1000;
     private static final int UNRESPONSIVE_CMD_TIMEOUT_MS_DEFAULT =
         10 * 60 * 1000; // 10min
     private static final int R_API_LEVEL = 30;
     private static final int DEQP_LEVEL_R_2020 = 132383489;
+    private static final int DEQP_LEVEL_U_2023 = 132580097;
 
     protected static final String ANGLE_NONE = "none";
     protected static final String ANGLE_VULKAN = "vulkan";
@@ -185,6 +201,10 @@ public class DeqpTestRunner
             "Load list of includes from the files given for incremental dEQP.")
     private List<String> mIncrementalDeqpIncludeFiles = new ArrayList<>();
     @Option(
+        name = "enable-deqp-delta-run",
+        description = "enables running dEQP tests only above the device deqp level")
+    private boolean mEnableDeqpDeltaRun = false;
+    @Option(
         name = "collect-tests-only",
         description =
             "Only invoke the instrumentation to collect list of applicable test "
@@ -219,6 +239,31 @@ public class DeqpTestRunner
             + "'all' enforces all dEQP tests to run")
     private String mForceDeqpLevel = "";
 
+    @Option(
+        name = "run-specific-deqp-level",
+        description =
+            "Run dEQP for a specific level instead of device dEQP level. ")
+    private String mRunSpecificDeqpLevel = "";
+
+    @Option(
+        name = "deqp-tests-count-only",
+        description =
+            "Showing only the count of number of test cases ")
+    private boolean mDeqpTestsCountOnly = false;
+
+    @Option(
+        name = "enable-deqp-outside-grf",
+        description =
+            "Feature flag to enable or disable deqp test runs outside of GRF")
+    private boolean mEnableDeqpOutsideGrf = true;
+
+    @Option(
+        name = "enable-deqp-outside-grf-non-handheld",
+        description =
+            "Feature flag to enable or disable deqp test runs outside of GRF for non handheld devices")
+    private boolean mEnableDeqpOutsideGrfNonHandheld = false;
+
+
     protected Set<TestDescription> mRemainingTests = null;
     private Map<TestDescription, Set<BatchRunConfiguration>> mTestInstances =
         null;
@@ -230,10 +275,15 @@ public class DeqpTestRunner
     protected CompatibilityBuildHelper mBuildHelper;
     protected ITestDevice mDevice;
     private Map<String, Optional<Integer>> mDeviceFeatures;
+    private boolean mIsTV = false;
+    private boolean mIsWatch = false;
+    private boolean mIsAutomotive = false;
+    private boolean mIsPC = false;
+    private boolean mHasTouchscreen = false;
     private Map<String, Boolean> mConfigQuerySupportCache = new HashMap<>();
     protected IRunUtil mRunUtil = RunUtil.getDefault();
     private Set<String> mIncrementalDeqpIncludeTests = new HashSet<>();
-    protected long mTimeOfLastRun = 0;
+    private static AtomicInteger totalCountOfDeqpTests = new AtomicInteger(0);
 
     protected IRecovery mDeviceRecovery = new Recovery();
     { mDeviceRecovery.setSleepProvider(new SleepProvider()); }
@@ -280,6 +330,19 @@ public class DeqpTestRunner
      * Get the deqp-package option contents.
      */
     public String getPackageName() { return mDeqpPackage; }
+
+
+    /**
+     * Get the run-specific-deqp-level option contents.
+     */
+    @VisibleForTesting
+    String getRunSpecificDeqpLevel() { return mRunSpecificDeqpLevel; }
+
+    /**
+     * Get the deqp-tests-count-only option contents.
+     */
+    @VisibleForTesting
+    boolean getDeqpTestsCountOnly() { return mDeqpTestsCountOnly; }
 
     /**
      * {@inheritDoc}
@@ -1463,25 +1526,22 @@ public class DeqpTestRunner
     executeShellCommandAndReadOutput(final String command,
                                      final IShellOutputReceiver receiver)
         throws AdbComLinkOpenError, AdbComLinkKilledError,
-               AdbComLinkUnresponsiveError {
+        DeviceNotAvailableException {
         try {
-            mDevice.getIDevice().executeShellCommand(command, receiver,
-                                                     mUnresponsiveCmdTimeoutMs,
-                                                     TimeUnit.MILLISECONDS);
+            mDevice.executeShellV2CommandNoRecovery(
+                command,
+                receiver,
+                mUnresponsiveCmdTimeoutMs /* maxTimeToShellOutputResponse */,
+                TimeUnit.MILLISECONDS);
         } catch (TimeoutException ex) {
             // Opening connection timed out
             throw new AdbComLinkOpenError("opening connection timed out", ex);
-        } catch (AdbCommandRejectedException ex) {
-            // Command rejected
-            throw new AdbComLinkOpenError("command rejected", ex);
         } catch (IOException ex) {
             // shell command channel killed
             throw new AdbComLinkKilledError("command link killed", ex);
-        } catch (ShellCommandUnresponsiveException ex) {
+        } catch (DeviceNotAvailableException ex) {
             // shell command halted
-            throw new AdbComLinkUnresponsiveError(
-                "command link was unresponsive for longer than requested timeout",
-                ex);
+            throw ex;
         }
     }
 
@@ -1592,19 +1652,12 @@ public class DeqpTestRunner
         final int numRemainingInstancesBefore = getNumRemainingInstances();
         Throwable interruptingError = null;
 
-        // Fix the requirement of sleep() between batches
-        long duration = System.currentTimeMillis() - mTimeOfLastRun;
-        if (duration < 5000) {
-            CLog.i("Sleeping for %dms", 5000 - duration);
-            mRunUtil.sleep(5000 - duration);
-        }
 
         try {
             executeShellCommandAndReadOutput(runCommand, parser);
         } catch (Throwable ex) {
             interruptingError = ex;
         } finally {
-            mTimeOfLastRun = System.currentTimeMillis();
             parser.flush();
         }
 
@@ -1888,6 +1941,15 @@ public class DeqpTestRunner
             Pattern.compile("-main-(\\d\\d\\d\\d)-(\\d\\d)-(\\d\\d)\\.txt$");
         final Matcher matcher = caseListFilenamePattern.matcher(mCaselistFile);
         if (!matcher.find()) {
+            if (mEnableDeqpDeltaRun) {
+                CLog.d("dEQP delta run requires a date in the caselist filename, but none found in %s. Not running tests.", mCaselistFile);
+                return false;
+            }
+
+            // Enabling the common tests run when baseline is passed in the command as an argument
+            if (!mRunSpecificDeqpLevel.isEmpty() && mRunSpecificDeqpLevel.equals("baseline"))
+                return true;
+
             CLog.d(
                 "No dEQP level date found in caselist. Running unconditionally.");
             return true;
@@ -1911,10 +1973,32 @@ public class DeqpTestRunner
         CLog.d("    2022-03-01 -> 132514561");
         CLog.d("    2023-03-01 -> 132580097");
         CLog.d("    2024-03-01 -> 132645633");
-	CLog.d("    2025-03-01 -> 132711169");
+	    CLog.d("    2025-03-01 -> 132711169");
+        CLog.d("    2026-03-01 -> 132776705");
 
         CLog.d("Minimum level required to run this caselist is %d",
                minimumLevel);
+
+        if (!mRunSpecificDeqpLevel.isEmpty()) {
+            CLog.d("The specific year chosen for run is %s",mRunSpecificDeqpLevel);
+
+            // Disabling yearly test runs when baseline is passed in the command as an argument
+            if(mRunSpecificDeqpLevel.equals("baseline"))
+                return false;
+
+            int forcedDepqLevel;
+            try {
+                forcedDepqLevel = Integer.parseInt(mRunSpecificDeqpLevel);
+                CLog.d("%d forced as deqp level", forcedDepqLevel);
+            } catch (NumberFormatException e) {
+                throw new AssertionError(
+                    "Deqp Level is not an acceptable numeric value");
+            }
+
+            final boolean shouldRunCaselist = forcedDepqLevel == year;
+            CLog.d("Running caselist for that specific year? %b", shouldRunCaselist);
+            return shouldRunCaselist;
+        }
 
         if (!mForceDeqpLevel.isEmpty()) {
             int forcedDepqLevel;
@@ -1927,6 +2011,7 @@ public class DeqpTestRunner
             }
 
             final boolean shouldRunCaselist = forcedDepqLevel >= minimumLevel;
+
             CLog.d("Running caselist? %b", shouldRunCaselist);
             return shouldRunCaselist;
         }
@@ -1947,7 +2032,22 @@ public class DeqpTestRunner
                 CLog.d("Device level is %d", claimedDeqpLevel.get());
 
                 final boolean shouldRunCaselist =
-                    claimedDeqpLevel.get() >= minimumLevel;
+                    (claimedDeqpLevel.get() >= minimumLevel) != mEnableDeqpDeltaRun;
+
+                // For plan delta-run, above computed shouldRunCaselist is returned immediately as delta-run and deqp-outside-grf are contradictory.
+                // If mEnableDeqpOutsideGrf is disabled, shouldRunCaselist is returned at the end of the block.
+                if (mEnableDeqpDeltaRun) {
+                    CLog.d("Running caselist? %b", shouldRunCaselist);
+                    return shouldRunCaselist;
+                }
+
+                if (claimedDeqpLevel.get() >= DEQP_LEVEL_U_2023 && mEnableDeqpOutsideGrf) {
+                    if(mEnableDeqpOutsideGrfNonHandheld || isHandheld()) {
+                        CLog.d("Device dEQP level is >= 2023 and outside GRF flag is enabled. Running all test cases");
+                        return true;
+                    }
+                }
+
                 CLog.d("Running caselist? %b", shouldRunCaselist);
                 return shouldRunCaselist;
             }
@@ -1971,6 +2071,12 @@ public class DeqpTestRunner
         CLog.d("Running caselist unconditionally");
 
         return true;
+    }
+
+
+    private boolean isHandheld() {
+        // There is no PM feature for "handheld"
+        return mHasTouchscreen && !mIsTV && !mIsWatch && !mIsAutomotive && !mIsPC;
     }
 
     /**
@@ -2067,6 +2173,7 @@ public class DeqpTestRunner
         throws DeviceNotAvailableException, CapabilityQueryFailureException {
         if (mDeviceFeatures == null) {
             mDeviceFeatures = queryDeviceFeatures(device);
+            detectDeviceTypes();
         }
         return mDeviceFeatures;
     }
@@ -2421,6 +2528,11 @@ public class DeqpTestRunner
             }
         }
         CLog.i("Num tests after filtering: %d", mTestInstances.size());
+        if(mDeqpTestsCountOnly)
+        {
+            totalCountOfDeqpTests.getAndAdd(mTestInstances.size());
+            CLog.w("Number of deqp tests cases for this file %s is %d and the total aggregated count is %d",mCaselistFile, mTestInstances.size(), totalCountOfDeqpTests.get());
+        }
     }
 
     /**
@@ -2495,6 +2607,12 @@ public class DeqpTestRunner
         // If sharded, split() will load the tests.
         if (mTestInstances == null) {
             loadTests();
+        }
+
+        if(mDeqpTestsCountOnly)
+        {
+            CLog.d("Only counting the test cases");
+            return ;
         }
 
         mRemainingTests = new HashSet<>();
@@ -2649,7 +2767,17 @@ public class DeqpTestRunner
         destination.mEnableIncrementalDeqp = source.mEnableIncrementalDeqp;
         destination.mIncrementalDeqpIncludeFiles =
             new ArrayList<>(source.mIncrementalDeqpIncludeFiles);
+        destination.mEnableDeqpDeltaRun = source.mEnableDeqpDeltaRun;
         destination.mForceDeqpLevel = source.mForceDeqpLevel;
+        destination.mRunSpecificDeqpLevel = source.mRunSpecificDeqpLevel;
+        destination.mDeqpTestsCountOnly = source.mDeqpTestsCountOnly;
+        destination.mHasTouchscreen = source.mHasTouchscreen;
+        destination.mIsTV = source.mIsTV;
+        destination.mIsWatch = source.mIsWatch;
+        destination.mIsAutomotive = source.mIsAutomotive;
+        destination.mIsPC = source.mIsPC;
+        destination.mEnableDeqpOutsideGrf = source.mEnableDeqpOutsideGrf;
+        destination.mEnableDeqpOutsideGrfNonHandheld = source.mEnableDeqpOutsideGrfNonHandheld;
     }
 
     /**
@@ -2728,6 +2856,15 @@ public class DeqpTestRunner
         }
         // Tests normally take something like ~100ms. Some take a
         // second. Let's guess 200ms per test.
-        return 200 * mTestInstances.size();
+        return 200L * mTestInstances.size();
+    }
+
+    // This helper specifically identifies TV, Watch, Automotive, and PC types based on the presence of hardware features.
+    private void detectDeviceTypes() {
+        mHasTouchscreen = mDeviceFeatures.containsKey(FEATURE_TOUCHSCREEN);
+        mIsTV = mDeviceFeatures.containsKey(FEATURE_LEANBACK);
+        mIsWatch = mDeviceFeatures.containsKey(FEATURE_WATCH);
+        mIsAutomotive = mDeviceFeatures.containsKey(FEATURE_AUTOMOTIVE);
+        mIsPC = mDeviceFeatures.containsKey(FEATURE_PC);
     }
 }

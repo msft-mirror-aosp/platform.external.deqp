@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "vktDescriptorSetsIndexingTests.hpp"
+#include "vktTestCaseUtil.hpp"
 
 #include "vkBuilderUtil.hpp"
 #include "vkCmdUtil.hpp"
@@ -39,6 +40,7 @@
 #include "vkPrograms.hpp"
 #include "vkQueryUtil.hpp"
 #include "vkTypeUtil.hpp"
+#include "vkBarrierUtil.hpp"
 
 #include "tcuTestLog.hpp"
 #include "tcuResource.hpp"
@@ -103,6 +105,7 @@ struct TestCaseParams
     bool updateAfterBind;            // whether a test will use update after bind feature
     bool calculateInLoop;            // perform calculation in a loop
     bool usesMipMaps;                // this makes a sense and affects in image test cases only
+    bool usesRuntimeArray;           // use runtimeDescriptorArray feature
     bool minNonUniform;              // whether a test will use the minimum nonUniform decorations
     bool lifetimeCheck;              // fill unused descriptors with resource that will be deleted before draw
 };
@@ -118,6 +121,7 @@ struct TestParams
     bool updateAfterBind;
     bool calculateInLoop;
     bool usesMipMaps;
+    bool usesRuntimeArray;
     bool minNonUniform;
     bool lifetimeCheck;
 
@@ -133,6 +137,7 @@ struct TestParams
         , updateAfterBind(caseParams.updateAfterBind)
         , calculateInLoop(caseParams.calculateInLoop)
         , usesMipMaps(caseParams.usesMipMaps)
+        , usesRuntimeArray(caseParams.usesRuntimeArray)
         , minNonUniform(caseParams.minNonUniform)
         , lifetimeCheck(caseParams.lifetimeCheck)
     {
@@ -192,6 +197,22 @@ struct IterateCommonVariables
     Move<VkPipeline> pipeline;
     Move<VkCommandBuffer> commandBuffer;
 };
+
+uint32_t getMinimalRequiredDescriptorCount(VkDescriptorType descriptorType)
+{
+    const std::map<VkDescriptorType, uint32_t> minRequiredCount{{VK_DESCRIPTOR_TYPE_SAMPLER, 16},
+                                                                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16},
+                                                                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16},
+                                                                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4},
+                                                                {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 16},
+                                                                {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 4},
+                                                                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 12},
+                                                                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+                                                                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 12},
+                                                                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 4},
+                                                                {VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 4}};
+    return minRequiredCount.at(descriptorType);
+}
 
 class CommonDescriptorInstance : public TestInstance
 {
@@ -388,6 +409,7 @@ void DescriptorEnumerator::init(const vkt::Context &context, uint32_t vertexCoun
 
     bufferSize = ut::createBufferAndBind(buffer, context, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT, dataSize);
     deMemcpy(buffer->alloc->getHostPtr(), data.data(), static_cast<size_t>(dataSize));
+    vk::flushAlloc(context.getDeviceInterface(), context.getDevice(), *buffer->alloc);
 
     const VkBufferViewCreateInfo bufferViewCreateInfo = {
         VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, // sType
@@ -488,7 +510,10 @@ uint32_t CommonDescriptorInstance::computeAvailableDescriptorCount(VkDescriptorT
 Move<VkDescriptorSetLayout> CommonDescriptorInstance::createDescriptorSetLayout(bool reserveUniformTexelBuffer,
                                                                                 uint32_t &descriptorCount) const
 {
-    descriptorCount = computeAvailableDescriptorCount(m_testParams.descriptorType, reserveUniformTexelBuffer);
+    if (m_testParams.usesRuntimeArray)
+        descriptorCount = computeAvailableDescriptorCount(m_testParams.descriptorType, reserveUniformTexelBuffer);
+    else
+        descriptorCount = getMinimalRequiredDescriptorCount(m_testParams.descriptorType);
 
     bool optional = (m_testParams.additionalDescriptorType != VK_DESCRIPTOR_TYPE_UNDEFINED);
 
@@ -1452,13 +1477,13 @@ bool CommonDescriptorInstance::iterateVerifyResults(IterateCommonVariables &vari
     if (FUZZY_COMPARE)
     {
         result = tcu::fuzzyCompare(m_context.getTestContext().getLog(), "Fuzzy Compare", "Comparison result",
-                                   *referenceResult.get(), *programResult.get(), 0.02f, tcu::COMPARE_LOG_EVERYTHING);
+                                   *referenceResult.get(), *programResult.get(), 0.02f, tcu::COMPARE_LOG_ON_ERROR);
     }
     else
     {
         result = tcu::floatThresholdCompare(m_context.getTestContext().getLog(), "Float Threshold Compare",
                                             "Comparison result", *referenceResult.get(), *programResult.get(),
-                                            tcu::Vec4(0.02f, 0.02f, 0.02f, 0.02f), tcu::COMPARE_LOG_EVERYTHING);
+                                            tcu::Vec4(0.02f, 0.02f, 0.02f, 0.02f), tcu::COMPARE_LOG_ON_ERROR);
     }
 
     if (m_testParams.allowVertexStoring)
@@ -2814,7 +2839,13 @@ std::string CommonDescriptorInstance::getShaderSource(VkShaderStageFlagBits shad
     // shaders, but the matching vertex shader will still pass here and must not pick up the invalid declaration.
     if (testCaseParams.descriptorType != VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ||
         shaderType == VK_SHADER_STAGE_FRAGMENT_BIT)
-        s << "layout(" << extraLayout << "set=0, binding = " << BINDING_TestObject << ") " << declType << " data[];\n";
+    {
+        s << "layout(" << extraLayout << "set=0, binding = " << BINDING_TestObject << ") " << declType;
+        if (testCaseParams.usesRuntimeArray)
+            s << " data[];\n";
+        else
+            s << " data[" << getMinimalRequiredDescriptorCount(testCaseParams.descriptorType) << "];\n";
+    }
 
     // Now make any additional declarations needed for specific descriptor types
     switch (testCaseParams.descriptorType)
@@ -4244,7 +4275,7 @@ public:
     {
         const vk::VkPhysicalDeviceDescriptorIndexingFeatures &feats = context.getDescriptorIndexingFeatures();
 
-        if (!feats.runtimeDescriptorArray)
+        if (m_testCaseParams.usesRuntimeArray && !feats.runtimeDescriptorArray)
             TCU_THROW(NotSupportedError, "runtimeDescriptorArray not supported");
 
         switch (m_testCaseParams.descriptorType)
@@ -4457,6 +4488,217 @@ public:
     }
 };
 
+constexpr uint32_t kNonUniformAtomicsBuffersPerSet = 128u;
+constexpr uint32_t kNonUniformAtomicsSetCount      = 2u;
+constexpr uint32_t kNonUniformAtomicsTotalBuffers  = kNonUniformAtomicsBuffersPerSet * kNonUniformAtomicsSetCount;
+
+void nonUniformAtomicsPrograms(vk::SourceCollections &dst)
+{
+    std::ostringstream comp;
+    comp << "#version 450\n"
+         << "#extension GL_EXT_nonuniform_qualifier : require\n"
+         << "layout(local_size_x=64, local_size_y=1, local_size_z=1) in;\n"
+         << "\n"
+         << "layout(set=0, binding=0, std430) writeonly buffer SSBO\n"
+         << "{\n"
+         << "    uint singleValue[];\n"
+         << "} indicesSSBO[];\n"
+         << "\n"
+         << "layout(set=1, binding=0, std430) buffer AtomicCounterSSBO\n"
+         << "{\n"
+         << "    uint counter;\n"
+         << "} counterSSBO[];\n"
+         << "\n"
+         << "void main()\n"
+         << "{\n"
+         << "    if (gl_GlobalInvocationID.x < " << kNonUniformAtomicsBuffersPerSet << "u)\n"
+         << "    {\n"
+         << "        indicesSSBO[nonuniformEXT(gl_GlobalInvocationID.x)].singleValue[0u] = gl_GlobalInvocationID.x + "
+            "1u;\n"
+         << "        uint unused = atomicAdd(counterSSBO[nonuniformEXT(gl_GlobalInvocationID.x & 0x7FFFFCu)].counter, "
+            "1u);\n"
+         << "    }\n"
+         << "}\n";
+    dst.glslSources.add("comp") << glu::ComputeSource(comp.str());
+}
+
+void nonUniformAtomicsCheckSupport(Context &context)
+{
+    context.requireDeviceFunctionality("VK_EXT_descriptor_indexing");
+
+    const auto &diFeatures = context.getDescriptorIndexingFeatures();
+
+    if (!diFeatures.runtimeDescriptorArray)
+        TCU_THROW(NotSupportedError, "runtimeDescriptorArray not supported");
+
+    if (!diFeatures.shaderStorageBufferArrayNonUniformIndexing)
+        TCU_THROW(NotSupportedError, "shaderStorageBufferArrayNonUniformIndexing not supported");
+
+    const auto &limits = context.getDeviceProperties().limits;
+
+    if (limits.maxPerStageResources < kNonUniformAtomicsTotalBuffers)
+        TCU_THROW(NotSupportedError, "maxPerStageResources too low for this test");
+
+    if (limits.maxPerStageDescriptorStorageBuffers < kNonUniformAtomicsTotalBuffers)
+        TCU_THROW(NotSupportedError, "maxPerStageDescriptorStorageBuffers too low for this test");
+
+    if (limits.maxDescriptorSetStorageBuffers < kNonUniformAtomicsBuffersPerSet)
+        TCU_THROW(NotSupportedError, "maxDescriptorSetStorageBuffers too low for this test");
+}
+
+tcu::TestStatus nonUniformAtomicsRun(Context &context)
+{
+    const auto ctx           = context.getContextCommonData();
+    const auto descType      = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    const auto buffersPerSet = kNonUniformAtomicsBuffersPerSet;
+    const auto setCount      = kNonUniformAtomicsSetCount;
+    const auto shaderStages  = static_cast<VkShaderStageFlags>(VK_SHADER_STAGE_COMPUTE_BIT);
+    const auto bufferSize    = DE_SIZEOF32(uint32_t);
+    const auto wgSize        = 64u;   // Must match the compute shader above.
+    const auto invCount      = 1024u; // Target total invocation count.
+    const auto groupCount    = invCount / wgSize;
+    const auto bindPoint     = VK_PIPELINE_BIND_POINT_COMPUTE;
+
+    DescriptorPoolBuilder poolBuilder;
+    poolBuilder.addType(descType, buffersPerSet * setCount);
+    const auto descPool =
+        poolBuilder.build(ctx.vkd, ctx.device, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, setCount);
+
+    DescriptorSetLayoutBuilder setLayoutBuilder;
+    setLayoutBuilder.addArrayBinding(descType, buffersPerSet, shaderStages);
+    const auto setLayout = setLayoutBuilder.build(ctx.vkd, ctx.device);
+
+    const auto indicesSet = makeDescriptorSet(ctx.vkd, ctx.device, *descPool, *setLayout);
+    const auto counterSet = makeDescriptorSet(ctx.vkd, ctx.device, *descPool, *setLayout);
+    const std::vector<VkDescriptorSet> descriptorSets{*indicesSet, *counterSet};
+
+    using BufferWithMemoryPtr = std::unique_ptr<BufferWithMemory>;
+    std::vector<BufferWithMemoryPtr> indexBuffers;
+    std::vector<BufferWithMemoryPtr> counterBuffers;
+
+    indexBuffers.reserve(buffersPerSet);
+    counterBuffers.reserve(buffersPerSet);
+
+    const auto bufferCreateInfo = makeBufferCreateInfo(bufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    for (uint32_t i = 0u; i < buffersPerSet; ++i)
+    {
+        indexBuffers.emplace_back(
+            new BufferWithMemory(ctx.vkd, ctx.device, ctx.allocator, bufferCreateInfo, HostIntent::R));
+        counterBuffers.emplace_back(
+            new BufferWithMemory(ctx.vkd, ctx.device, ctx.allocator, bufferCreateInfo, HostIntent::RW));
+    }
+
+    // Zero-out counter buffers.
+    for (const auto &buffer : counterBuffers)
+    {
+        auto &bufferAlloc = buffer->getAllocation();
+        void *dataPtr     = bufferAlloc.getHostPtr();
+        memset(dataPtr, 0, bufferSize);
+        flushAlloc(ctx.vkd, ctx.device, bufferAlloc);
+    }
+
+    // Update descriptor sets.
+    DescriptorSetUpdateBuilder updateBuilder;
+    std::vector<VkDescriptorBufferInfo> indexBufferInfos;
+    std::vector<VkDescriptorBufferInfo> counterBufferInfos;
+    indexBufferInfos.reserve(buffersPerSet);
+    counterBufferInfos.reserve(buffersPerSet);
+    for (uint32_t i = 0u; i < buffersPerSet; ++i)
+    {
+        indexBufferInfos.push_back(makeDescriptorBufferInfo(indexBuffers.at(i)->get(), 0ull, VK_WHOLE_SIZE));
+        counterBufferInfos.push_back(makeDescriptorBufferInfo(counterBuffers.at(i)->get(), 0ull, VK_WHOLE_SIZE));
+    }
+
+    const auto firstBinding = DescriptorSetUpdateBuilder::Location::binding(0u);
+    updateBuilder.writeArray(*indicesSet, firstBinding, descType, de::sizeU32(indexBufferInfos),
+                             de::dataOrNull(indexBufferInfos));
+    updateBuilder.writeArray(*counterSet, firstBinding, descType, de::sizeU32(counterBufferInfos),
+                             de::dataOrNull(counterBufferInfos));
+    updateBuilder.update(ctx.vkd, ctx.device);
+
+    const std::vector<VkDescriptorSetLayout> setLayouts{*setLayout, *setLayout};
+    const auto pipelineLayout = makePipelineLayout(ctx.vkd, ctx.device, setLayouts);
+
+    const auto &binaries    = context.getBinaryCollection();
+    const auto compShader   = createShaderModule(ctx.vkd, ctx.device, binaries.get("comp"));
+    const auto compPipeline = makeComputePipeline(ctx.vkd, ctx.device, *pipelineLayout, *compShader);
+
+    CommandPoolWithBuffer cmd(ctx.vkd, ctx.device, ctx.qfIndex);
+    const auto cmdBuffer = *cmd.cmdBuffer;
+
+    beginCommandBuffer(ctx.vkd, cmdBuffer);
+    ctx.vkd.cmdBindDescriptorSets(cmdBuffer, bindPoint, *pipelineLayout, 0u, de::sizeU32(descriptorSets),
+                                  de::dataOrNull(descriptorSets), 0u, nullptr);
+    ctx.vkd.cmdBindPipeline(cmdBuffer, bindPoint, *compPipeline);
+    ctx.vkd.cmdDispatch(cmdBuffer, groupCount, 1u, 1u);
+    {
+        const auto barrier = makeMemoryBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+        cmdPipelineMemoryBarrier(ctx.vkd, cmdBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                 &barrier);
+    }
+    endCommandBuffer(ctx.vkd, cmdBuffer);
+    submitCommandsAndWait(ctx.vkd, ctx.device, ctx.queue, cmdBuffer);
+
+    for (uint32_t i = 0u; i < buffersPerSet; ++i)
+    {
+        auto &indicesAlloc = indexBuffers.at(i)->getAllocation();
+        invalidateAlloc(ctx.vkd, ctx.device, indicesAlloc);
+
+        auto &countersAlloc = counterBuffers.at(i)->getAllocation();
+        invalidateAlloc(ctx.vkd, ctx.device, countersAlloc);
+    }
+
+    // Reference values.
+    std::vector<uint32_t> refIndices(buffersPerSet, 0u);
+    std::vector<uint32_t> refCounters(buffersPerSet, 0u);
+
+    for (uint32_t i = 0u; i < buffersPerSet; ++i)
+    {
+        refIndices.at(i)        = i + 1u;
+        const auto counterIndex = (i & 0x7FFFFCu);
+        ++refCounters.at(counterIndex);
+    }
+
+    bool fail = false;
+    auto &log = context.getTestContext().getLog();
+
+    for (uint32_t i = 0u; i < buffersPerSet; ++i)
+    {
+        uint32_t resultIndex;
+        uint32_t resultCounter;
+
+        auto &indexBufferAlloc   = indexBuffers.at(i)->getAllocation();
+        auto &counterBufferAlloc = counterBuffers.at(i)->getAllocation();
+
+        memcpy(&resultIndex, indexBufferAlloc.getHostPtr(), sizeof(resultIndex));
+        memcpy(&resultCounter, counterBufferAlloc.getHostPtr(), sizeof(resultCounter));
+
+        const auto &refIndex   = refIndices.at(i);
+        const auto &refCounter = refCounters.at(i);
+
+        if (refIndex != resultIndex)
+        {
+            std::ostringstream msg;
+            msg << "Result index " << i << " failed: expected " << refIndex << " but found " << resultIndex;
+            log << tcu::TestLog::Message << msg.str() << tcu::TestLog::EndMessage;
+            fail = true;
+        }
+
+        if (refCounter != resultCounter)
+        {
+            std::ostringstream msg;
+            msg << "Result counter " << i << " failed: expected " << refCounter << " but found " << resultCounter;
+            log << tcu::TestLog::Message << msg.str() << tcu::TestLog::EndMessage;
+            fail = true;
+        }
+    }
+
+    if (fail)
+        TCU_FAIL("Unexpected results found in output buffers; check log for details --");
+
+    return tcu::TestStatus::pass("Pass");
+}
+
 } // namespace
 
 static bool descriptorTypeUsesMipmaps(VkDescriptorType t)
@@ -4565,16 +4807,17 @@ void descriptorIndexingDescriptorSetsCreateTests(tcu::TestCaseGroup *group)
                         caseName += (usesMipMaps ? "_with_lod" : "");
                         caseName += (lifetimeCheck ? "_lifetime" : "");
 
-                        params.descriptorType  = info.descriptorType;
-                        params.stageFlags      = (info.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) ?
-                                                     VK_SHADER_STAGE_COMPUTE_BIT :
-                                                     (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
-                        params.frameResolution = RESOLUTION;
-                        params.updateAfterBind = updateAfterBind ? true : false;
-                        params.calculateInLoop = calculateInLoop ? true : false;
-                        params.usesMipMaps     = usesMipMaps ? true : false;
-                        params.lifetimeCheck   = lifetimeCheck ? true : false;
-                        params.minNonUniform   = false;
+                        params.descriptorType   = info.descriptorType;
+                        params.stageFlags       = (info.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) ?
+                                                      VK_SHADER_STAGE_COMPUTE_BIT :
+                                                      (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+                        params.frameResolution  = RESOLUTION;
+                        params.updateAfterBind  = updateAfterBind ? true : false;
+                        params.calculateInLoop  = calculateInLoop ? true : false;
+                        params.usesMipMaps      = usesMipMaps ? true : false;
+                        params.usesRuntimeArray = true;
+                        params.lifetimeCheck    = lifetimeCheck ? true : false;
+                        params.minNonUniform    = false;
 
                         group->addChild(new DescriptorIndexingTestCase(context, caseName.c_str(), params));
                     }
@@ -4629,20 +4872,44 @@ void descriptorIndexingDescriptorSetsCreateTests(tcu::TestCaseGroup *group)
             caseName += (usesMipMaps ? "_with_lod" : "");
             caseName += "_minNonUniform";
 
-            params.descriptorType  = info.descriptorType;
-            params.stageFlags      = (info.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) ?
-                                         VK_SHADER_STAGE_COMPUTE_BIT :
-                                         (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
-            params.frameResolution = RESOLUTION;
-            params.updateAfterBind = false;
-            params.calculateInLoop = false;
-            params.usesMipMaps     = usesMipMaps ? true : false;
-            params.minNonUniform   = true;
+            params.descriptorType   = info.descriptorType;
+            params.stageFlags       = (info.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) ?
+                                          VK_SHADER_STAGE_COMPUTE_BIT :
+                                          (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+            params.frameResolution  = RESOLUTION;
+            params.updateAfterBind  = false;
+            params.calculateInLoop  = false;
+            params.usesMipMaps      = usesMipMaps ? true : false;
+            params.usesRuntimeArray = true;
+            params.minNonUniform    = true;
 
             TestCase *tc = new DescriptorIndexingTestCase(context, caseName.c_str(), params);
             group->addChild(tc);
         }
     }
+
+    // test ShaderNonUniform without requiring runtimeDescriptorArray feature
+    TestCaseParams params;
+    params.frameResolution  = RESOLUTION;
+    params.updateAfterBind  = false;
+    params.calculateInLoop  = false;
+    params.usesMipMaps      = false;
+    params.usesRuntimeArray = false;
+    params.minNonUniform    = false;
+    params.lifetimeCheck    = false;
+    for (const auto &info : casesMinNonUniform)
+    {
+        params.descriptorType = info.descriptorType;
+        params.stageFlags     = (info.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) ?
+                                    VK_SHADER_STAGE_COMPUTE_BIT :
+                                    (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+
+        std::string caseName(std::string(info.name) + "_no_runtime_array");
+        group->addChild(new DescriptorIndexingTestCase(context, caseName.c_str(), params));
+    }
+
+    addFunctionCaseWithPrograms(group, "non_uniform_atomics", nonUniformAtomicsCheckSupport, nonUniformAtomicsPrograms,
+                                nonUniformAtomicsRun);
 }
 
 } // namespace DescriptorIndexing

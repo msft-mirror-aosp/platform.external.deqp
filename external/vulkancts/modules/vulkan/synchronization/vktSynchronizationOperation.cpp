@@ -3291,7 +3291,9 @@ public:
                << "; ++sampleNdx)\n"
                   "    imageStore(msImage, ivec2(gx, gy), sampleNdx, uvec4(value));\n"
                   "}\n";
-        programCollection.glslSources.add("comp") << glu::ComputeSource(source.str().c_str());
+
+        if (!programCollection.glslSources.contains("comp"))
+            programCollection.glslSources.add("comp") << glu::ComputeSource(source.str().c_str());
     }
 
     uint32_t getInResourceUsageFlags(void) const
@@ -4471,7 +4473,8 @@ public:
                 << "    gl_Position = v_in_position;\n"
                 << "}\n";
 
-            programCollection.glslSources.add("draw_vert") << glu::VertexSource(src.str());
+            if (!programCollection.glslSources.contains("draw_vert"))
+                programCollection.glslSources.add("draw_vert") << glu::VertexSource(src.str());
         }
 
         // Fragment
@@ -4492,7 +4495,8 @@ public:
                 << (isIntegerFormat ? toString(clearValue.color.uint32) : toString(clearValue.color.float32)) << ");\n"
                 << "}\n";
 
-            programCollection.glslSources.add("draw_frag") << glu::FragmentSource(src.str());
+            if (!programCollection.glslSources.contains("draw_frag"))
+                programCollection.glslSources.add("draw_frag") << glu::FragmentSource(src.str());
         }
     }
 
@@ -5136,7 +5140,8 @@ public:
                 << "    gl_Position = v_in_position;\n"
                 << main.str() << "}\n";
 
-            programCollection.glslSources.add("read_ib_vert") << glu::VertexSource(src.str());
+            if (!programCollection.glslSources.contains("read_ib_vert"))
+                programCollection.glslSources.add("read_ib_vert") << glu::VertexSource(src.str());
         }
 
         // Fragment
@@ -5151,7 +5156,8 @@ public:
                 << "    o_color = vec4(1.0);\n"
                 << "}\n";
 
-            programCollection.glslSources.add("read_ib_frag") << glu::FragmentSource(src.str());
+            if (!programCollection.glslSources.contains("read_ib_frag"))
+                programCollection.glslSources.add("read_ib_frag") << glu::FragmentSource(src.str());
         }
 
         // Compute
@@ -5166,7 +5172,8 @@ public:
                 << "{\n"
                 << main.str() << "}\n";
 
-            programCollection.glslSources.add("read_ib_comp") << glu::ComputeSource(src.str());
+            if (!programCollection.glslSources.contains("read_ib_comp"))
+                programCollection.glslSources.add("read_ib_comp") << glu::ComputeSource(src.str());
         }
     }
 
@@ -5505,7 +5512,9 @@ public:
                     << "    gl_PointSize = 1.0f;\n"
                     << "}\n";
             }
-            programCollection.glslSources.add("input_vert") << glu::VertexSource(src.str());
+
+            if (!programCollection.glslSources.contains("input_vert"))
+                programCollection.glslSources.add("input_vert") << glu::VertexSource(src.str());
         }
 
         // Fragment
@@ -5519,7 +5528,9 @@ public:
                 << "{\n"
                 << "    o_color = vec4(1.0);\n"
                 << "}\n";
-            programCollection.glslSources.add("input_frag") << glu::FragmentSource(src.str());
+
+            if (!programCollection.glslSources.contains("input_frag"))
+                programCollection.glslSources.add("input_frag") << glu::FragmentSource(src.str());
         }
     }
 
@@ -6380,6 +6391,54 @@ bool isStageSupported(const vk::VkShaderStageFlagBits stage, const vk::VkQueueFl
         break;
     }
     return true;
+}
+
+bool opCanRunOnCompute(OperationName opName)
+{
+    switch (opName)
+    {
+    // Write operations
+    case OPERATION_NAME_WRITE_FILL_BUFFER:
+    case OPERATION_NAME_WRITE_UPDATE_BUFFER:
+    case OPERATION_NAME_WRITE_COPY_BUFFER:
+    case OPERATION_NAME_WRITE_COPY_BUFFER_TO_IMAGE:
+    case OPERATION_NAME_WRITE_COPY_IMAGE_TO_BUFFER:
+    case OPERATION_NAME_WRITE_COPY_IMAGE:
+    case OPERATION_NAME_WRITE_SSBO_COMPUTE:
+    case OPERATION_NAME_WRITE_SSBO_COMPUTE_INDIRECT:
+    case OPERATION_NAME_WRITE_IMAGE_COMPUTE:
+    case OPERATION_NAME_WRITE_IMAGE_COMPUTE_INDIRECT:
+    case OPERATION_NAME_WRITE_IMAGE_COMPUTE_MULTISAMPLE:
+    case OPERATION_NAME_WRITE_CLEAR_COLOR_IMAGE:
+    case OPERATION_NAME_WRITE_CLEAR_DEPTH_STENCIL_IMAGE:
+    case OPERATION_NAME_WRITE_INDIRECT_BUFFER_DISPATCH:
+    // Read operations
+    case OPERATION_NAME_READ_COPY_BUFFER:
+    case OPERATION_NAME_READ_COPY_BUFFER_TO_IMAGE:
+    case OPERATION_NAME_READ_COPY_IMAGE_TO_BUFFER:
+    case OPERATION_NAME_READ_COPY_IMAGE:
+    case OPERATION_NAME_READ_UBO_COMPUTE:
+    case OPERATION_NAME_READ_UBO_COMPUTE_INDIRECT:
+    case OPERATION_NAME_READ_UBO_TEXEL_COMPUTE:
+    case OPERATION_NAME_READ_UBO_TEXEL_COMPUTE_INDIRECT:
+    case OPERATION_NAME_READ_SSBO_COMPUTE:
+    case OPERATION_NAME_READ_SSBO_COMPUTE_INDIRECT:
+    case OPERATION_NAME_READ_IMAGE_COMPUTE:
+    case OPERATION_NAME_READ_IMAGE_COMPUTE_INDIRECT:
+    case OPERATION_NAME_READ_INDIRECT_BUFFER_DISPATCH:
+    // Copy operations
+    case OPERATION_NAME_COPY_BUFFER:
+    case OPERATION_NAME_COPY_IMAGE:
+    case OPERATION_NAME_COPY_SSBO_COMPUTE:
+    case OPERATION_NAME_COPY_SSBO_COMPUTE_INDIRECT:
+    case OPERATION_NAME_COPY_IMAGE_COMPUTE:
+    case OPERATION_NAME_COPY_IMAGE_COMPUTE_INDIRECT:
+        return true;
+    default:
+        break;
+    }
+
+    return false;
 }
 
 } // namespace synchronization

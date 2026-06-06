@@ -25,6 +25,8 @@
  *//*--------------------------------------------------------------------*/
 
 #include "vktPipelineBlendTests.hpp"
+#include "vktPipelineDualBlendTests.hpp"
+#include "vktPipelineBlendTestsCommon.hpp"
 #include "vktPipelineClearUtil.hpp"
 #include "vktPipelineImageUtil.hpp"
 #include "vktPipelineVertexUtil.hpp"
@@ -44,6 +46,7 @@
 #include "vkTypeUtil.hpp"
 #include "vkCmdUtil.hpp"
 #include "vkObjUtil.hpp"
+#include "vkBarrierUtil.hpp"
 #include "tcuImageCompare.hpp"
 #include "tcuPlatform.hpp"
 #include "tcuTextureUtil.hpp"
@@ -63,21 +66,10 @@ namespace pipeline
 {
 
 using namespace vk;
+using namespace blending_common;
 
 namespace
 {
-
-// VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, with VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT (e.g. when using shader objects), has
-// the following rule (Vulkan spec 1.4.313):
-//
-// If a shader object is bound to any graphics stage or the bound graphics pipeline was created with
-// VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT, and the format of any color attachment is VK_FORMAT_E5B9G9R9_UFLOAT_PACK32,
-// the corresponding element of the pColorWriteMasks parameter of vkCmdSetColorWriteMaskEXT must either include all of
-// VK_COLOR_COMPONENT_R_BIT, VK_COLOR_COMPONENT_G_BIT, and VK_COLOR_COMPONENT_B_BIT, or none of them
-bool mustIncludeRGBDynamicMask(VkFormat format)
-{
-    return (format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32);
-}
 
 bool isSupportedBlendFormat(const InstanceInterface &instanceInterface, VkPhysicalDevice device, VkFormat format)
 {
@@ -99,8 +91,8 @@ public:
     VkPipelineColorBlendAttachmentState getIndexedValue(uint32_t index);
 
 private:
-    const static VkBlendFactor m_blendFactors[];
-    const static VkBlendOp m_blendOps[];
+    const static inline std::vector<VkBlendFactor> &m_blendFactors = getBlendFactors();
+    const static inline std::vector<VkBlendOp> &m_blendOps         = getBlendOps();
 
     // Pre-calculated constants
     const static uint32_t m_blendFactorsLength;
@@ -123,8 +115,8 @@ public:
     VkPipelineColorBlendAttachmentState getIndexedValue(uint32_t index);
 
 private:
-    const static VkBlendFactor m_blendFactors[];
-    const static VkBlendOp m_blendOps[];
+    const static inline std::vector<VkBlendFactor> m_blendFactors = getBlendWithDualSourceFactors();
+    const static inline std::vector<VkBlendOp> m_blendOps         = getBlendOps();
 
     // Pre-calculated constants
     const static uint32_t m_blendFactorsLength;
@@ -146,7 +138,6 @@ public:
     };
 
     const static VkColorComponentFlags s_colorWriteMasks[QUAD_COUNT];
-    const static VkColorComponentFlags s_altColorWriteMasks[QUAD_COUNT];
     const static tcu::Vec4 s_blendConst;
 
     BlendTest(tcu::TestContext &testContext, const std::string &name, PipelineConstructionType pipelineConstructionType,
@@ -156,7 +147,7 @@ public:
     virtual void checkSupport(Context &context) const;
     virtual TestInstance *createInstance(Context &context) const;
 
-private:
+protected:
     const PipelineConstructionType m_pipelineConstructionType;
     const VkFormat m_colorFormat;
     VkPipelineColorBlendAttachmentState m_blendStates[QUAD_COUNT];
@@ -171,7 +162,6 @@ public:
     };
 
     const static VkColorComponentFlags s_colorWriteMasks[QUAD_COUNT];
-    const static VkColorComponentFlags s_altColorWriteMasks[QUAD_COUNT];
     const static tcu::Vec4 s_blendConst;
 
     DualSourceBlendTest(tcu::TestContext &testContext, const std::string &name,
@@ -197,6 +187,7 @@ public:
                       const VkPipelineColorBlendAttachmentState blendStates[BlendTest::QUAD_COUNT]);
     virtual ~BlendTestInstance(void);
     virtual tcu::TestStatus iterate(void);
+    virtual const VkColorComponentFlags *getColorWriteMasks() const;
 
 private:
     tcu::TestStatus verifyImage(void);
@@ -220,7 +211,6 @@ private:
     std::vector<Vertex4RGBA> m_vertices;
     de::MovePtr<Allocation> m_vertexBufferAlloc;
 
-    PipelineConstructionType m_pipelineConstructionType;
     PipelineLayoutWrapper m_pipelineLayout;
     GraphicsPipelineWrapper m_graphicsPipelines[BlendTest::QUAD_COUNT];
 
@@ -232,7 +222,7 @@ private:
 class DualSourceBlendTestInstance : public vkt::TestInstance
 {
 public:
-    DualSourceBlendTestInstance(Context &context, const PipelineConstructionType m_pipelineConstructionType,
+    DualSourceBlendTestInstance(Context &context, const PipelineConstructionType pipelineConstructionType,
                                 const VkFormat colorFormat,
                                 const VkPipelineColorBlendAttachmentState blendStates[DualSourceBlendTest::QUAD_COUNT]);
     virtual ~DualSourceBlendTestInstance(void);
@@ -260,7 +250,6 @@ private:
     std::vector<Vertex4RGBARGBA> m_vertices;
     de::MovePtr<Allocation> m_vertexBufferAlloc;
 
-    PipelineConstructionType m_pipelineConstructionType;
     PipelineLayoutWrapper m_pipelineLayout;
     GraphicsPipelineWrapper m_graphicsPipelines[DualSourceBlendTest::QUAD_COUNT];
 
@@ -270,32 +259,11 @@ private:
 
 // BlendStateUniqueRandomIterator
 
-const VkBlendFactor BlendStateUniqueRandomIterator::m_blendFactors[] = {
-    VK_BLEND_FACTOR_ZERO,
-    VK_BLEND_FACTOR_ONE,
-    VK_BLEND_FACTOR_SRC_COLOR,
-    VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
-    VK_BLEND_FACTOR_DST_COLOR,
-    VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
-    VK_BLEND_FACTOR_SRC_ALPHA,
-    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-    VK_BLEND_FACTOR_DST_ALPHA,
-    VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
-    VK_BLEND_FACTOR_CONSTANT_COLOR,
-    VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
-    VK_BLEND_FACTOR_CONSTANT_ALPHA,
-    VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA,
-    VK_BLEND_FACTOR_SRC_ALPHA_SATURATE,
-};
-
-const VkBlendOp BlendStateUniqueRandomIterator::m_blendOps[] = {
-    VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX};
-
-const uint32_t BlendStateUniqueRandomIterator::m_blendFactorsLength  = DE_LENGTH_OF_ARRAY(m_blendFactors);
+const uint32_t BlendStateUniqueRandomIterator::m_blendFactorsLength  = uint32_t(m_blendFactors.size());
 const uint32_t BlendStateUniqueRandomIterator::m_blendFactorsLength2 = m_blendFactorsLength * m_blendFactorsLength;
 const uint32_t BlendStateUniqueRandomIterator::m_blendFactorsLength3 = m_blendFactorsLength2 * m_blendFactorsLength;
 const uint32_t BlendStateUniqueRandomIterator::m_blendFactorsLength4 = m_blendFactorsLength3 * m_blendFactorsLength;
-const uint32_t BlendStateUniqueRandomIterator::m_blendOpsLength      = DE_LENGTH_OF_ARRAY(m_blendOps);
+const uint32_t BlendStateUniqueRandomIterator::m_blendOpsLength      = uint32_t(m_blendOps.size());
 const uint32_t BlendStateUniqueRandomIterator::m_totalBlendStates =
     m_blendFactorsLength4 * m_blendOpsLength * m_blendOpsLength;
 
@@ -344,38 +312,14 @@ VkPipelineColorBlendAttachmentState BlendStateUniqueRandomIterator::getIndexedVa
 
 // BlendStateUniqueRandomIteratorDualSource
 
-const VkBlendFactor BlendStateUniqueRandomIteratorDualSource::m_blendFactors[] = {
-    VK_BLEND_FACTOR_ZERO,
-    VK_BLEND_FACTOR_ONE,
-    VK_BLEND_FACTOR_SRC_COLOR,
-    VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
-    VK_BLEND_FACTOR_DST_COLOR,
-    VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
-    VK_BLEND_FACTOR_SRC_ALPHA,
-    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-    VK_BLEND_FACTOR_DST_ALPHA,
-    VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
-    VK_BLEND_FACTOR_CONSTANT_COLOR,
-    VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
-    VK_BLEND_FACTOR_CONSTANT_ALPHA,
-    VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA,
-    VK_BLEND_FACTOR_SRC_ALPHA_SATURATE,
-    VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR,
-    VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA,
-    VK_BLEND_FACTOR_SRC1_COLOR,
-    VK_BLEND_FACTOR_SRC1_ALPHA};
-
-const VkBlendOp BlendStateUniqueRandomIteratorDualSource::m_blendOps[] = {
-    VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX};
-
-const uint32_t BlendStateUniqueRandomIteratorDualSource::m_blendFactorsLength = DE_LENGTH_OF_ARRAY(m_blendFactors);
+const uint32_t BlendStateUniqueRandomIteratorDualSource::m_blendFactorsLength = uint32_t(m_blendFactors.size());
 const uint32_t BlendStateUniqueRandomIteratorDualSource::m_blendFactorsLength2 =
     m_blendFactorsLength * m_blendFactorsLength;
 const uint32_t BlendStateUniqueRandomIteratorDualSource::m_blendFactorsLength3 =
     m_blendFactorsLength2 * m_blendFactorsLength;
 const uint32_t BlendStateUniqueRandomIteratorDualSource::m_blendFactorsLength4 =
     m_blendFactorsLength3 * m_blendFactorsLength;
-const uint32_t BlendStateUniqueRandomIteratorDualSource::m_blendOpsLength = DE_LENGTH_OF_ARRAY(m_blendOps);
+const uint32_t BlendStateUniqueRandomIteratorDualSource::m_blendOpsLength = uint32_t(m_blendOps.size());
 const uint32_t BlendStateUniqueRandomIteratorDualSource::m_totalBlendStates =
     m_blendFactorsLength4 * m_blendOpsLength * m_blendOpsLength;
 
@@ -431,14 +375,6 @@ const VkColorComponentFlags BlendTest::s_colorWriteMasks[BlendTest::QUAD_COUNT] 
     VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT, // Pair of channels: B & A
     VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
         VK_COLOR_COMPONENT_A_BIT}; // All channels
-
-// See mustIncludeRGBDynamicMask
-const VkColorComponentFlags BlendTest::s_altColorWriteMasks[BlendTest::QUAD_COUNT] = {
-    (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT),
-    (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT),
-    (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT),
-    (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT),
-};
 
 const tcu::Vec4 BlendTest::s_blendConst = tcu::Vec4(0.1f, 0.2f, 0.3f, 0.4f);
 
@@ -526,14 +462,6 @@ const VkColorComponentFlags DualSourceBlendTest::s_colorWriteMasks[BlendTest::QU
     VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
         VK_COLOR_COMPONENT_A_BIT}; // All channels
 
-// See mustIncludeRGBDynamicMask
-const VkColorComponentFlags DualSourceBlendTest::s_altColorWriteMasks[BlendTest::QUAD_COUNT] = {
-    (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT),
-    (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT),
-    (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT),
-    (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT),
-};
-
 const tcu::Vec4 DualSourceBlendTest::s_blendConst = tcu::Vec4(0.1f, 0.2f, 0.3f, 0.4f);
 
 DualSourceBlendTest::DualSourceBlendTest(tcu::TestContext &testContext, const std::string &name,
@@ -550,20 +478,6 @@ DualSourceBlendTest::DualSourceBlendTest(tcu::TestContext &testContext, const st
 
 DualSourceBlendTest::~DualSourceBlendTest(void)
 {
-}
-
-bool isSrc1BlendFactor(vk::VkBlendFactor blendFactor)
-{
-    switch (blendFactor)
-    {
-    case vk::VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR:
-    case vk::VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA:
-    case vk::VK_BLEND_FACTOR_SRC1_ALPHA:
-    case vk::VK_BLEND_FACTOR_SRC1_COLOR:
-        return true;
-    default:
-        return false;
-    }
 }
 
 TestInstance *DualSourceBlendTest::createInstance(Context &context) const
@@ -640,6 +554,11 @@ void DualSourceBlendTest::initPrograms(SourceCollections &sourceCollections) con
         << glu::FragmentSource(m_shaderOutputInArray ? fragmentSourceOutputArray : fragmentSourceOutputVariable);
 }
 
+const VkColorComponentFlags *BlendTestInstance::getColorWriteMasks() const
+{
+    return BlendTest::s_colorWriteMasks;
+}
+
 // BlendTestInstance
 
 BlendTestInstance::BlendTestInstance(Context &context, const PipelineConstructionType pipelineConstructionType,
@@ -648,7 +567,6 @@ BlendTestInstance::BlendTestInstance(Context &context, const PipelineConstructio
     : vkt::TestInstance(context)
     , m_renderSize(32, 32)
     , m_colorFormat(colorFormat)
-    , m_pipelineConstructionType(pipelineConstructionType)
     , m_graphicsPipelines{{context.getInstanceInterface(), context.getDeviceInterface(), context.getPhysicalDevice(),
                            context.getDevice(), context.getDeviceExtensions(), pipelineConstructionType},
                           {context.getInstanceInterface(), context.getDeviceInterface(), context.getPhysicalDevice(),
@@ -919,111 +837,6 @@ tcu::TestStatus BlendTestInstance::iterate(void)
     return verifyImage();
 }
 
-float getNormChannelThreshold(const tcu::TextureFormat &format, int numBits)
-{
-    switch (tcu::getTextureChannelClass(format.type))
-    {
-    case tcu::TEXTURECHANNELCLASS_UNSIGNED_FIXED_POINT:
-        return static_cast<float>(BlendTest::QUAD_COUNT) / static_cast<float>((1 << numBits) - 1);
-    case tcu::TEXTURECHANNELCLASS_SIGNED_FIXED_POINT:
-        return static_cast<float>(BlendTest::QUAD_COUNT) / static_cast<float>((1 << (numBits - 1)) - 1);
-    default:
-        break;
-    }
-
-    DE_ASSERT(false);
-    return 0.0f;
-}
-
-tcu::Vec4 getFormatThreshold(const tcu::TextureFormat &format)
-{
-    using tcu::TextureFormat;
-    using tcu::Vec4;
-
-    Vec4 threshold(0.01f);
-
-    switch (format.type)
-    {
-    case TextureFormat::UNORM_BYTE_44:
-        threshold = Vec4(getNormChannelThreshold(format, 4), getNormChannelThreshold(format, 4), 1.0f, 1.0f);
-        break;
-
-    case TextureFormat::UNORM_SHORT_565:
-        threshold = Vec4(getNormChannelThreshold(format, 5), getNormChannelThreshold(format, 6),
-                         getNormChannelThreshold(format, 5), 1.0f);
-        break;
-
-    case TextureFormat::UNORM_SHORT_555:
-        threshold = Vec4(getNormChannelThreshold(format, 5), getNormChannelThreshold(format, 5),
-                         getNormChannelThreshold(format, 5), 1.0f);
-        break;
-
-    case TextureFormat::UNORM_SHORT_4444:
-        threshold = Vec4(getNormChannelThreshold(format, 4));
-        break;
-
-    case TextureFormat::UNORM_SHORT_5551:
-        threshold = Vec4(getNormChannelThreshold(format, 5), getNormChannelThreshold(format, 5),
-                         getNormChannelThreshold(format, 5), 0.1f);
-        break;
-
-    case TextureFormat::UNORM_SHORT_10:
-        threshold = Vec4(getNormChannelThreshold(format, 10));
-        break;
-
-    case TextureFormat::UNORM_INT_1010102_REV:
-    case TextureFormat::SNORM_INT_1010102_REV:
-        threshold = Vec4(getNormChannelThreshold(format, 10), getNormChannelThreshold(format, 10),
-                         getNormChannelThreshold(format, 10), 0.34f);
-        break;
-
-    case TextureFormat::UNORM_INT8:
-    case TextureFormat::SNORM_INT8:
-        threshold = Vec4(getNormChannelThreshold(format, 8));
-        break;
-
-    case TextureFormat::UNORM_INT16:
-    case TextureFormat::SNORM_INT16:
-        threshold = Vec4(getNormChannelThreshold(format, 16));
-        break;
-
-    case TextureFormat::UNORM_INT32:
-    case TextureFormat::SNORM_INT32:
-        threshold = Vec4(getNormChannelThreshold(format, 32));
-        break;
-
-    case TextureFormat::HALF_FLOAT:
-        threshold = Vec4(0.005f);
-        break;
-
-    case TextureFormat::FLOAT:
-        threshold = Vec4(0.00001f);
-        break;
-
-    case TextureFormat::UNSIGNED_INT_11F_11F_10F_REV:
-        threshold = Vec4(0.02f, 0.02f, 0.0625f, 1.0f);
-        break;
-
-    case TextureFormat::UNSIGNED_INT_999_E5_REV:
-        threshold = Vec4(0.05f, 0.05f, 0.05f, 1.0f);
-        break;
-
-    case TextureFormat::UNORM_SHORT_1555:
-        threshold = Vec4(0.1f, getNormChannelThreshold(format, 5), getNormChannelThreshold(format, 5),
-                         getNormChannelThreshold(format, 5));
-        break;
-
-    default:
-        DE_ASSERT(false);
-    }
-
-    // Return value matching the channel order specified by the format
-    if (format.order == tcu::TextureFormat::BGR || format.order == tcu::TextureFormat::BGRA)
-        return threshold.swizzle(2, 1, 0, 3);
-    else
-        return threshold;
-}
-
 bool isLegalExpandableFormat(tcu::TextureFormat::ChannelType channeltype)
 {
     using tcu::TextureFormat;
@@ -1138,10 +951,7 @@ tcu::TestStatus BlendTestInstance::verifyImage(void)
 
     // Render reference image
     {
-        const bool altMasks =
-            (isConstructionTypeShaderObject(m_pipelineConstructionType) && mustIncludeRGBDynamicMask(m_colorFormat));
-        const VkColorComponentFlags *colorWriteMasks =
-            (altMasks ? BlendTest::s_altColorWriteMasks : BlendTest::s_colorWriteMasks);
+        const VkColorComponentFlags *colorWriteMasks = getColorWriteMasks();
 
         for (int quadNdx = 0; quadNdx < BlendTest::QUAD_COUNT; quadNdx++)
         {
@@ -1190,7 +1000,7 @@ tcu::TestStatus BlendTestInstance::verifyImage(void)
         de::UniquePtr<tcu::TextureLevel> result(readColorAttachment(vk, vkDevice, queue, queueFamilyIndex, allocator,
                                                                     *m_colorImage, m_colorFormat, m_renderSize)
                                                     .release());
-        const tcu::Vec4 threshold(getFormatThreshold(tcuColorFormat));
+        const tcu::Vec4 threshold(getFormatThreshold(tcuColorFormat, BlendTest::QUAD_COUNT));
         tcu::TextureLevel refLevel;
 
         refLevel.setStorage(tcuColorFormat, m_renderSize.x(), m_renderSize.y(), 1);
@@ -1239,7 +1049,6 @@ DualSourceBlendTestInstance::DualSourceBlendTestInstance(
     : vkt::TestInstance(context)
     , m_renderSize(32, 32)
     , m_colorFormat(colorFormat)
-    , m_pipelineConstructionType(pipelineConstructionType)
     , m_graphicsPipelines{{context.getInstanceInterface(), context.getDeviceInterface(), context.getPhysicalDevice(),
                            context.getDevice(), context.getDeviceExtensions(), pipelineConstructionType},
                           {context.getInstanceInterface(), context.getDeviceInterface(), context.getPhysicalDevice(),
@@ -1544,10 +1353,7 @@ tcu::TestStatus DualSourceBlendTestInstance::verifyImage(void)
         tcu::Vec4 discardColor8  = access8.getPixel(0, 0);
         tcu::Vec4 discardColor64 = access64.getPixel(0, 0);
 
-        const bool altMasks =
-            (isConstructionTypeShaderObject(m_pipelineConstructionType) && mustIncludeRGBDynamicMask(m_colorFormat));
-        const VkColorComponentFlags *colorWriteMasks =
-            (altMasks ? DualSourceBlendTest::s_altColorWriteMasks : DualSourceBlendTest::s_colorWriteMasks);
+        const VkColorComponentFlags *colorWriteMasks = DualSourceBlendTest::s_colorWriteMasks;
 
         for (int quadNdx = 0; quadNdx < BlendTest::QUAD_COUNT; quadNdx++)
         {
@@ -1627,7 +1433,7 @@ tcu::TestStatus DualSourceBlendTestInstance::verifyImage(void)
         de::UniquePtr<tcu::TextureLevel> result(readColorAttachment(vk, vkDevice, queue, queueFamilyIndex, allocator,
                                                                     *m_colorImage, m_colorFormat, m_renderSize)
                                                     .release());
-        tcu::Vec4 threshold(getFormatThreshold(tcuColorFormat));
+        tcu::Vec4 threshold(getFormatThreshold(tcuColorFormat, BlendTest::QUAD_COUNT));
         tcu::TextureLevel refLevel;
 
         // For SRGB formats there is an extra precision loss due to doing
@@ -2024,7 +1830,7 @@ tcu::TestStatus ClampTestInstance::iterate(void)
     de::UniquePtr<tcu::TextureLevel> result(readColorAttachment(vkd, device, queue, queueFamilyIndex, allocator,
                                                                 colorImage.get(), m_params.colorFormat, renderSizeUV2)
                                                 .release());
-    const tcu::Vec4 threshold(getFormatThreshold(tcuColorFormat));
+    const tcu::Vec4 threshold(getFormatThreshold(tcuColorFormat, BlendTest::QUAD_COUNT));
     const tcu::ConstPixelBufferAccess pixelBufferAccess = result->getAccess();
 
     const bool compareOk = tcu::floatThresholdCompare(m_context.getTestContext().getLog(), "BlendClampCompare",
@@ -2037,49 +1843,425 @@ tcu::TestStatus ClampTestInstance::iterate(void)
         return tcu::TestStatus::fail("Pixel mismatch");
 }
 
-} // namespace
-
-std::string getBlendStateName(const VkPipelineColorBlendAttachmentState &blendState)
+class DynamicMaskBlendTest : public BlendTest
 {
-    const char *shortBlendFactorNames[] = {
-        "z",     // VK_BLEND_ZERO
-        "o",     // VK_BLEND_ONE
-        "sc",    // VK_BLEND_SRC_COLOR
-        "1msc",  // VK_BLEND_ONE_MINUS_SRC_COLOR
-        "dc",    // VK_BLEND_DEST_COLOR
-        "1mdc",  // VK_BLEND_ONE_MINUS_DEST_COLOR
-        "sa",    // VK_BLEND_SRC_ALPHA
-        "1msa",  // VK_BLEND_ONE_MINUS_SRC_ALPHA
-        "da",    // VK_BLEND_DEST_ALPHA
-        "1mda",  // VK_BLEND_ONE_MINUS_DEST_ALPHA
-        "cc",    // VK_BLEND_CONSTANT_COLOR
-        "1mcc",  // VK_BLEND_ONE_MINUS_CONSTANT_COLOR
-        "ca",    // VK_BLEND_CONSTANT_ALPHA
-        "1mca",  // VK_BLEND_ONE_MINUS_CONSTANT_ALPHA
-        "sas",   // VK_BLEND_SRC_ALPHA_SATURATE
-        "1ms1c", // VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR
-        "1ms1a", // VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA
-        "s1c",   // VK_BLEND_FACTOR_SRC1_COLOR
-        "s1a"    // VK_BLEND_FACTOR_SRC1_ALPHA
-    };
+public:
+    DynamicMaskBlendTest(tcu::TestContext &testContext, const std::string &name,
+                         PipelineConstructionType pipelineConstructionType, const VkFormat colorFormat,
+                         const VkPipelineColorBlendAttachmentState blendStates[QUAD_COUNT],
+                         const VkColorComponentFlags colorWriteMasks[QUAD_COUNT]);
 
-    const char *blendOpNames[] = {
-        "add",  // VK_BLEND_OP_ADD
-        "sub",  // VK_BLEND_OP_SUBTRACT
-        "rsub", // VK_BLEND_OP_REVERSE_SUBTRACT
-        "min",  // VK_BLEND_OP_MIN
-        "max",  // VK_BLEND_OP_MAX
-    };
+    virtual ~DynamicMaskBlendTest(void)
+    {
+    }
+    virtual TestInstance *createInstance(Context &context) const override;
+    virtual void checkSupport(Context &context) const override;
 
-    std::ostringstream shortName;
+private:
+    VkColorComponentFlags m_colorWriteMasks[QUAD_COUNT];
+};
 
-    shortName << "color_" << shortBlendFactorNames[blendState.srcColorBlendFactor] << "_"
-              << shortBlendFactorNames[blendState.dstColorBlendFactor] << "_" << blendOpNames[blendState.colorBlendOp];
-    shortName << "_alpha_" << shortBlendFactorNames[blendState.srcAlphaBlendFactor] << "_"
-              << shortBlendFactorNames[blendState.dstAlphaBlendFactor] << "_" << blendOpNames[blendState.alphaBlendOp];
+class DynamicMaskBlendTestInstance : public BlendTestInstance
+{
+public:
+    DynamicMaskBlendTestInstance(Context &context, PipelineConstructionType pipelineConstructionType,
+                                 const VkFormat colorFormat,
+                                 const VkPipelineColorBlendAttachmentState blendStates[BlendTest::QUAD_COUNT],
+                                 const VkColorComponentFlags colorWriteMasks[BlendTest::QUAD_COUNT]);
+    virtual ~DynamicMaskBlendTestInstance(void)
+    {
+    }
 
-    return shortName.str();
+protected:
+    virtual const VkColorComponentFlags *getColorWriteMasks() const;
+
+private:
+    VkColorComponentFlags m_colorWriteMasks[BlendTest::QUAD_COUNT];
+};
+
+DynamicMaskBlendTest::DynamicMaskBlendTest(tcu::TestContext &testContext, const std::string &name,
+                                           PipelineConstructionType pipelineConstructionType,
+                                           const VkFormat colorFormat,
+                                           const VkPipelineColorBlendAttachmentState blendStates[QUAD_COUNT],
+                                           const VkColorComponentFlags colorWriteMasks[QUAD_COUNT])
+    : BlendTest(testContext, name, pipelineConstructionType, colorFormat, blendStates)
+{
+    for (int i = 0; i < QUAD_COUNT; i++)
+        m_colorWriteMasks[i] = colorWriteMasks[i];
 }
+
+TestInstance *DynamicMaskBlendTest::createInstance(Context &context) const
+{
+    return new DynamicMaskBlendTestInstance(context, m_pipelineConstructionType, m_colorFormat, m_blendStates,
+                                            m_colorWriteMasks);
+}
+
+void DynamicMaskBlendTest::checkSupport(Context &context) const
+{
+    BlendTest::checkSupport(context);
+}
+
+DynamicMaskBlendTestInstance::DynamicMaskBlendTestInstance(
+    Context &context, PipelineConstructionType pipelineConstructionType, const VkFormat colorFormat,
+    const VkPipelineColorBlendAttachmentState blendStates[BlendTest::QUAD_COUNT],
+    const VkColorComponentFlags colorWriteMasks[BlendTest::QUAD_COUNT])
+    : BlendTestInstance(context, pipelineConstructionType, colorFormat, blendStates)
+{
+    for (int i = 0; i < BlendTest::QUAD_COUNT; i++)
+        m_colorWriteMasks[i] = colorWriteMasks[i];
+}
+
+const VkColorComponentFlags *DynamicMaskBlendTestInstance::getColorWriteMasks() const
+{
+    return m_colorWriteMasks;
+}
+
+struct DynamicDualBlendDisableParams
+{
+    PipelineConstructionType constructionType;
+    uint32_t attachmentCount;
+    bool extraAttachment; // Used to have more dual blend attachments.
+
+    uint32_t getActualAttachmentCount() const
+    {
+        return attachmentCount + (extraAttachment ? 1u : 0u);
+    }
+
+    std::vector<tcu::Vec4> getOutColors() const
+    {
+        const std::vector<tcu::Vec4> outColors{
+            tcu::Vec4(0.0f, 0.0f, 1.0f, 1.0f), tcu::Vec4(0.0f, 1.0f, 1.0f, 1.0f), tcu::Vec4(1.0f, 1.0f, 0.0f, 1.0f),
+            tcu::Vec4(1.0f, 1.0f, 1.0f, 1.0f), tcu::Vec4(0.0f, 0.0f, 1.0f, 1.0f), tcu::Vec4(0.0f, 1.0f, 1.0f, 1.0f),
+            tcu::Vec4(1.0f, 1.0f, 0.0f, 1.0f), tcu::Vec4(1.0f, 1.0f, 1.0f, 1.0f), tcu::Vec4(0.0f, 0.0f, 1.0f, 1.0f),
+        };
+
+        return outColors;
+    }
+};
+
+class DynamicDualBlendDisableInstance : public vkt::TestInstance
+{
+public:
+    DynamicDualBlendDisableInstance(Context &context, const DynamicDualBlendDisableParams &params)
+        : vkt::TestInstance(context)
+        , m_params(params)
+    {
+    }
+    virtual ~DynamicDualBlendDisableInstance(void) = default;
+
+    tcu::TestStatus iterate(void) override;
+
+protected:
+    const DynamicDualBlendDisableParams m_params;
+};
+
+class DynamicDualBlendDisableCase : public vkt::TestCase
+{
+public:
+    DynamicDualBlendDisableCase(tcu::TestContext &testCtx, const std::string &name,
+                                const DynamicDualBlendDisableParams &params)
+        : vkt::TestCase(testCtx, name)
+        , m_params(params)
+    {
+    }
+    virtual ~DynamicDualBlendDisableCase(void) = default;
+
+    void checkSupport(Context &context) const override;
+    void initPrograms(vk::SourceCollections &programCollection) const override;
+    TestInstance *createInstance(Context &context) const override
+    {
+        return new DynamicDualBlendDisableInstance(context, m_params);
+    }
+
+protected:
+    const DynamicDualBlendDisableParams m_params;
+};
+
+void DynamicDualBlendDisableCase::checkSupport(Context &context) const
+{
+#ifndef CTS_USES_VULKANSC
+    const auto &eds3Features = context.getExtendedDynamicState3FeaturesEXT();
+
+    if (!eds3Features.extendedDynamicState3ColorBlendEnable)
+        TCU_THROW(NotSupportedError, "extendedDynamicState3ColorBlendEnable not supported");
+
+    if (!eds3Features.extendedDynamicState3ColorBlendEquation)
+        TCU_THROW(NotSupportedError, "extendedDynamicState3ColorBlendEquation not supported");
+
+    if (!eds3Features.extendedDynamicState3ColorWriteMask)
+        TCU_THROW(NotSupportedError, "extendedDynamicState3ColorWriteMask not supported");
+#endif // CTS_USES_VULKANSC
+
+    const auto ctx = context.getContextCommonData();
+    checkPipelineConstructionRequirements(ctx.vki, ctx.physicalDevice, m_params.constructionType);
+
+    context.requireDeviceCoreFeature(DEVICE_CORE_FEATURE_DUAL_SRC_BLEND);
+
+    const auto &limits = context.getDeviceProperties().limits;
+    if (limits.maxFragmentDualSrcAttachments < m_params.attachmentCount)
+        TCU_THROW(NotSupportedError, "maxFragmentDualSrcAttachments too low");
+
+    if (limits.maxColorAttachments < m_params.getActualAttachmentCount())
+        TCU_THROW(NotSupportedError, "maxColorAttachments too low");
+}
+
+void DynamicDualBlendDisableCase::initPrograms(vk::SourceCollections &programCollection) const
+{
+    std::ostringstream vert;
+    vert << "#version 460\n"
+         << "void main(void) {\n"
+         << "    // Full-screen clockwise triangle strip with 4 vertices.\n"
+         << "    const float x = (-1.0+2.0*((gl_VertexIndex & 2)>>1));\n"
+         << "    const float y = ( 1.0-2.0* (gl_VertexIndex % 2));\n"
+         << "    gl_Position = vec4(x, y, 0.0, 1.0);\n"
+         << "}\n";
+    programCollection.glslSources.add("vert") << glu::VertexSource(vert.str());
+
+    const auto outColors = m_params.getOutColors();
+    DE_ASSERT(m_params.getActualAttachmentCount() <= outColors.size());
+
+    std::ostringstream frag;
+    frag << "#version 460\n";
+    for (uint32_t i = 0u; i < m_params.getActualAttachmentCount(); ++i)
+        frag << "layout (location=" << i << ") out vec4 outColor" << i << ";\n";
+    frag << "void main(void) {\n";
+    for (uint32_t i = 0u; i < m_params.getActualAttachmentCount(); ++i)
+        frag << "    outColor" << i << " = vec4" << outColors.at(i) << ";\n";
+    frag << "}\n";
+
+    programCollection.glslSources.add("frag") << glu::FragmentSource(frag.str());
+}
+
+tcu::TestStatus DynamicDualBlendDisableInstance::iterate(void)
+{
+    const auto ctx = m_context.getContextCommonData();
+    const tcu::IVec3 extent(1, 1, 1);
+    const auto extentVk        = makeExtent3D(extent);
+    const auto format          = VK_FORMAT_R8G8B8A8_UNORM;
+    const auto colorUsage      = (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    const auto imageType       = VK_IMAGE_TYPE_2D;
+    const auto sampleCount     = VK_SAMPLE_COUNT_1_BIT;
+    const auto bindPoint       = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    const auto attachmentCount = m_params.getActualAttachmentCount();
+
+    using ImageWithBufferPtr = std::unique_ptr<ImageWithBuffer>;
+    std::vector<ImageWithBufferPtr> colorBuffers;
+    colorBuffers.reserve(attachmentCount);
+
+    for (uint32_t i = 0u; i < attachmentCount; ++i)
+        colorBuffers.emplace_back(
+            new ImageWithBuffer(ctx.vkd, ctx.device, ctx.allocator, extentVk, format, colorUsage, imageType));
+
+    // Render pass and framebuffer. All attachments will be identical.
+    const auto attDesc =
+        makeAttachmentDescription(0u, format, sampleCount, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+                                  VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    const std::vector<VkAttachmentDescription> attachmentDescriptions(attachmentCount, attDesc);
+
+    std::vector<VkAttachmentReference> attachmentReferences;
+    attachmentReferences.reserve(attachmentCount);
+    for (uint32_t i = 0u; i < attachmentCount; ++i)
+        attachmentReferences.push_back(makeAttachmentReference(i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL));
+
+    const VkSubpassDescription subpassDescription{
+        0u,      bindPoint, 0u, nullptr, de::sizeU32(attachmentReferences), de::dataOrNull(attachmentReferences),
+        nullptr, nullptr,   0u, nullptr,
+    };
+
+    const VkRenderPassCreateInfo renderPassCreateInfo = {
+        VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+        nullptr,
+        0u,
+        de::sizeU32(attachmentDescriptions),
+        de::dataOrNull(attachmentDescriptions),
+        1u,
+        &subpassDescription,
+        0u,
+        nullptr,
+    };
+    RenderPassWrapper renderPass(m_params.constructionType, ctx.vkd, ctx.device, &renderPassCreateInfo);
+
+    std::vector<VkImage> fbImages;
+    std::vector<VkImageView> fbViews;
+
+    fbImages.reserve(attachmentCount);
+    fbViews.reserve(attachmentCount);
+
+    for (const auto &colorBuffer : colorBuffers)
+    {
+        fbImages.push_back(colorBuffer->getImage());
+        fbViews.push_back(colorBuffer->getImageView());
+    }
+
+    renderPass.createFramebuffer(ctx.vkd, ctx.device, de::sizeU32(fbImages), de::dataOrNull(fbImages),
+                                 de::dataOrNull(fbViews), extentVk.width, extentVk.height);
+
+    std::vector<VkPipelineColorBlendAttachmentState> colorBlendAttStates;
+    colorBlendAttStates.reserve(attachmentCount);
+
+    const VkColorComponentFlags staticColorWriteMask = 0u;
+    const VkColorComponentFlags dynamicColorWriteMask =
+        (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
+
+    for (uint32_t i = 0u; i < attachmentCount; ++i)
+    {
+        // Static values.
+        colorBlendAttStates.push_back(VkPipelineColorBlendAttachmentState{
+            VK_TRUE,
+            VK_BLEND_FACTOR_SRC1_ALPHA,
+            VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            VK_BLEND_OP_ADD,
+            VK_BLEND_FACTOR_SRC_ALPHA,
+            VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            VK_BLEND_OP_ADD,
+            staticColorWriteMask,
+        });
+    }
+
+    const VkPipelineColorBlendStateCreateInfo colorBlendStateCreateInfo = {
+        VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        nullptr,
+        0u,
+        VK_FALSE,
+        VK_LOGIC_OP_CLEAR,
+        de::sizeU32(colorBlendAttStates),
+        de::dataOrNull(colorBlendAttStates),
+        {0.0f, 0.0f, 0.0f, 0.0f},
+    };
+
+    const VkPipelineVertexInputStateCreateInfo vertexInputStateCreateInfo = initVulkanStructure();
+
+    PipelineLayoutWrapper pipelineLayout(m_params.constructionType, ctx.vkd, ctx.device);
+
+    const std::vector<VkViewport> viewports(1u, makeViewport(extent));
+    const std::vector<VkRect2D> scissors(1u, makeRect2D(extent));
+
+    const auto &binaries = m_context.getBinaryCollection();
+    ShaderWrapper vertShader(ctx.vkd, ctx.device, binaries.get("vert"));
+    ShaderWrapper fragShader(ctx.vkd, ctx.device, binaries.get("frag"));
+
+    std::vector<VkDynamicState> dynamicStates;
+#ifndef CTS_USES_VULKANSC
+    dynamicStates.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT);
+    dynamicStates.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT);
+    dynamicStates.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
+#endif // CTS_USES_VULKANSC
+
+    const VkPipelineDynamicStateCreateInfo dynamicStateCreateInfo = {
+        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        nullptr,
+        0u,
+        de::sizeU32(dynamicStates),
+        de::dataOrNull(dynamicStates),
+    };
+
+    GraphicsPipelineWrapper pipeline(ctx.vki, ctx.vkd, ctx.physicalDevice, ctx.device, m_context.getDeviceExtensions(),
+                                     m_params.constructionType);
+    pipeline.setDefaultTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP)
+        .setDefaultRasterizationState()
+        .setDefaultDepthStencilState()
+        .setDefaultMultisampleState()
+        .setDynamicState(&dynamicStateCreateInfo)
+        .setupVertexInputState(&vertexInputStateCreateInfo)
+        .setupPreRasterizationShaderState(viewports, scissors, pipelineLayout, renderPass.get(), 0u, vertShader)
+        .setupFragmentShaderState(pipelineLayout, renderPass.get(), 0u, fragShader)
+        .setupFragmentOutputState(renderPass.get(), 0u, &colorBlendStateCreateInfo)
+        .buildPipeline();
+
+    CommandPoolWithBuffer cmd(ctx.vkd, ctx.device, ctx.qfIndex);
+    const auto cmdBuffer = *cmd.cmdBuffer;
+
+    const auto clearValueColor = tcu::Vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    const auto clearValue      = makeClearValueColor(clearValueColor);
+    const std::vector<VkClearValue> clearValues(attachmentCount, clearValue);
+
+    beginCommandBuffer(ctx.vkd, cmdBuffer);
+    renderPass.begin(ctx.vkd, cmdBuffer, scissors.at(0u), de::sizeU32(clearValues), de::dataOrNull(clearValues));
+
+#ifndef CTS_USES_VULKANSC
+    const VkColorBlendEquationEXT dualColorBlendEquation = {
+        VK_BLEND_FACTOR_SRC1_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA, VK_BLEND_OP_ADD,
+        VK_BLEND_FACTOR_SRC1_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA, VK_BLEND_OP_ADD};
+
+    const VkColorBlendEquationEXT normalColorBlendEquation = {VK_BLEND_FACTOR_ONE,
+                                                              VK_BLEND_FACTOR_ZERO,
+                                                              VK_BLEND_OP_ADD,
+                                                              VK_BLEND_FACTOR_SRC_ALPHA,
+                                                              VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                                              VK_BLEND_OP_ADD};
+#endif // CTS_USES_VULKANSC
+
+    std::vector<VkBool32> blendEnables;
+    blendEnables.reserve(attachmentCount);
+
+    for (uint32_t i = 0u; i < attachmentCount; ++i)
+    {
+        // When using an extra attachment, the last one can never have dual blending enabled.
+        const bool useDualBlendEq = (i % 2u == 0u) && (!m_params.extraAttachment || (i != attachmentCount - 1u));
+        const bool blendEnable    = !useDualBlendEq; // Disable blending for those attachments that use the dual eq.
+        blendEnables.push_back(makeVkBool(blendEnable));
+#ifndef CTS_USES_VULKANSC
+        ctx.vkd.cmdSetColorBlendEquationEXT(cmdBuffer, i, 1u,
+                                            (useDualBlendEq ? &dualColorBlendEquation : &normalColorBlendEquation));
+#endif // CTS_USES_VULKANSC
+    }
+
+    pipeline.bind(cmdBuffer);
+
+    // Disable blending for those attachments that use dual color blend equations.
+#ifndef CTS_USES_VULKANSC
+    ctx.vkd.cmdSetColorBlendEnableEXT(cmdBuffer, 0u, de::sizeU32(blendEnables), de::dataOrNull(blendEnables));
+#endif // CTS_USES_VULKANSC
+
+    // Enable color writes.
+    const std::vector<VkColorComponentFlags> colorWriteMasks(attachmentCount, dynamicColorWriteMask);
+#ifndef CTS_USES_VULKANSC
+    ctx.vkd.cmdSetColorWriteMaskEXT(cmdBuffer, 0u, de::sizeU32(colorWriteMasks), de::dataOrNull(colorWriteMasks));
+#endif // CTS_USES_VULKANSC
+
+    ctx.vkd.cmdDraw(cmdBuffer, 4u, 1u, 0u, 0u);
+
+    renderPass.end(ctx.vkd, cmdBuffer);
+
+    // Copy color attachments to each buffer.
+    for (uint32_t i = 0u; i < attachmentCount; ++i)
+        copyImageToBuffer(ctx.vkd, cmdBuffer, colorBuffers.at(i)->getImage(), colorBuffers.at(i)->getBuffer(),
+                          extent.swizzle(0, 1));
+    endCommandBuffer(ctx.vkd, cmdBuffer);
+    submitCommandsAndWait(ctx.vkd, ctx.device, ctx.queue, cmdBuffer);
+
+    // Verify colors.
+    bool fail            = false;
+    auto &log            = m_context.getTestContext().getLog();
+    const auto outColors = m_params.getOutColors();
+    const auto tcuFormat = mapVkFormat(format);
+    const tcu::Vec4 threshold(0.0f);
+
+    for (uint32_t i = 0u; i < attachmentCount; ++i)
+    {
+        auto &outBufferAlloc = colorBuffers.at(i)->getBufferAllocation();
+        invalidateAlloc(ctx.vkd, ctx.device, outBufferAlloc);
+
+        tcu::ConstPixelBufferAccess result(tcuFormat, extent, outBufferAlloc.getHostPtr());
+
+        tcu::TextureLevel refLevel(tcuFormat, extent.x(), extent.y(), extent.z());
+        tcu::PixelBufferAccess reference = refLevel.getAccess();
+        tcu::clear(reference, outColors.at(i));
+
+        const auto setName = "Result" + std::to_string(i);
+        if (!tcu::floatThresholdCompare(log, setName.c_str(), "", reference, result, threshold,
+                                        tcu::COMPARE_LOG_ON_ERROR))
+            fail = true;
+    }
+
+    if (fail)
+        TCU_FAIL("Unexpected results in output buffers; check log for details --");
+
+    return tcu::TestStatus::pass("Pass");
+}
+
+} // namespace
 
 std::string getBlendStateSetName(const VkPipelineColorBlendAttachmentState blendStates[BlendTest::QUAD_COUNT])
 {
@@ -2096,15 +2278,6 @@ std::string getBlendStateSetName(const VkPipelineColorBlendAttachmentState blend
     return name.str();
 }
 
-std::string getFormatCaseName(VkFormat format)
-{
-    const std::string fullName = getFormatName(format);
-
-    DE_ASSERT(de::beginsWith(fullName, "VK_FORMAT_"));
-
-    return de::toLower(fullName.substr(10));
-}
-
 tcu::TestCaseGroup *createBlendTests(tcu::TestContext &testCtx, PipelineConstructionType pipelineConstructionType)
 {
     const bool isESO = vk::isConstructionTypeShaderObject(pipelineConstructionType);
@@ -2112,52 +2285,6 @@ tcu::TestCaseGroup *createBlendTests(tcu::TestContext &testCtx, PipelineConstruc
         (!isESO || pipelineConstructionType == vk::PIPELINE_CONSTRUCTION_TYPE_SHADER_OBJECT_UNLINKED_SPIRV);
 
     const uint32_t blendStatesPerFormat = 100 * BlendTest::QUAD_COUNT;
-
-    // Formats that are dEQP-compatible, non-integer and uncompressed
-    const VkFormat blendFormats[] = {
-        VK_FORMAT_R4G4_UNORM_PACK8,
-        VK_FORMAT_R4G4B4A4_UNORM_PACK16,
-        VK_FORMAT_R5G6B5_UNORM_PACK16,
-        VK_FORMAT_R5G5B5A1_UNORM_PACK16,
-        VK_FORMAT_A1R5G5B5_UNORM_PACK16,
-        VK_FORMAT_R8_UNORM,
-        VK_FORMAT_R8_SNORM,
-        VK_FORMAT_R8_SRGB,
-        VK_FORMAT_R8G8_UNORM,
-        VK_FORMAT_R8G8_SNORM,
-        VK_FORMAT_R8G8_SRGB,
-        VK_FORMAT_R8G8B8_UNORM,
-        VK_FORMAT_R8G8B8_SNORM,
-        VK_FORMAT_R8G8B8_SRGB,
-        VK_FORMAT_R8G8B8A8_UNORM,
-        VK_FORMAT_R8G8B8A8_SNORM,
-        VK_FORMAT_R8G8B8A8_SRGB,
-        VK_FORMAT_A2R10G10B10_UNORM_PACK32,
-        VK_FORMAT_A2B10G10R10_UNORM_PACK32,
-        VK_FORMAT_R16_UNORM,
-        VK_FORMAT_R16_SNORM,
-        VK_FORMAT_R16_SFLOAT,
-        VK_FORMAT_R16G16_UNORM,
-        VK_FORMAT_R16G16_SNORM,
-        VK_FORMAT_R16G16_SFLOAT,
-        VK_FORMAT_R16G16B16_UNORM,
-        VK_FORMAT_R16G16B16_SNORM,
-        VK_FORMAT_R16G16B16_SFLOAT,
-        VK_FORMAT_R16G16B16A16_UNORM,
-        VK_FORMAT_R16G16B16A16_SNORM,
-        VK_FORMAT_R16G16B16A16_SFLOAT,
-        VK_FORMAT_R32_SFLOAT,
-        VK_FORMAT_R32G32_SFLOAT,
-        VK_FORMAT_R32G32B32_SFLOAT,
-        VK_FORMAT_R32G32B32A32_SFLOAT,
-        VK_FORMAT_B10G11R11_UFLOAT_PACK32,
-        VK_FORMAT_E5B9G9R9_UFLOAT_PACK32,
-        VK_FORMAT_B4G4R4A4_UNORM_PACK16,
-        VK_FORMAT_B5G5R5A1_UNORM_PACK16,
-        VK_FORMAT_A4R4G4B4_UNORM_PACK16_EXT,
-        VK_FORMAT_A4B4G4R4_UNORM_PACK16_EXT,
-        VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16,
-    };
 
     const std::pair<const char *, bool> shaderOutputTypes[]{
         {"output_variable", false},
@@ -2169,6 +2296,7 @@ tcu::TestCaseGroup *createBlendTests(tcu::TestContext &testCtx, PipelineConstruc
     // Uses different blend formats
     de::MovePtr<tcu::TestCaseGroup> formatTests(new tcu::TestCaseGroup(testCtx, "format"));
     de::MovePtr<tcu::TestCaseGroup> clampTests(new tcu::TestCaseGroup(testCtx, "clamp"));
+    de::MovePtr<tcu::TestCaseGroup> dynamicMaskTests(new tcu::TestCaseGroup(testCtx, "dynamic_mask"));
     de::MovePtr<tcu::TestCaseGroup> dualSourceBlendTests(new tcu::TestCaseGroup(testCtx, "dual_source"));
     de::MovePtr<tcu::TestCaseGroup> dualSourceFormatTests(new tcu::TestCaseGroup(testCtx, "format"));
 
@@ -2180,10 +2308,11 @@ tcu::TestCaseGroup *createBlendTests(tcu::TestContext &testCtx, PipelineConstruc
 
     if (genFormatTests)
     {
-        for (size_t formatNdx = 0; formatNdx < DE_LENGTH_OF_ARRAY(blendFormats); formatNdx++)
+        for (const VkFormat format : getBlendFormats())
         {
-            const VkFormat format           = blendFormats[formatNdx];
-            const bool needsAltMasksDynamic = mustIncludeRGBDynamicMask(format);
+            // VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 is now handled in dedicated dynamicMaskFormatTests
+            if (format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32)
+                continue;
 
             // Blend tests
             {
@@ -2203,9 +2332,7 @@ tcu::TestCaseGroup *createBlendTests(tcu::TestContext &testCtx, PipelineConstruc
                 while (blendStateItr.hasNext())
                 {
                     VkPipelineColorBlendAttachmentState quadBlendConfigs[BlendTest::QUAD_COUNT];
-                    const VkColorComponentFlags *colorWriteMasks =
-                        (isESO && needsAltMasksDynamic ? BlendTest::s_altColorWriteMasks :
-                                                         BlendTest::s_colorWriteMasks);
+                    const VkColorComponentFlags *colorWriteMasks = BlendTest::s_colorWriteMasks;
 
                     for (int quadNdx = 0; quadNdx < BlendTest::QUAD_COUNT; quadNdx++)
                     {
@@ -2244,10 +2371,8 @@ tcu::TestCaseGroup *createBlendTests(tcu::TestContext &testCtx, PipelineConstruc
                     while (dualSourceBlendStateItr.hasNext())
                     {
                         VkPipelineColorBlendAttachmentState quadBlendConfigs[BlendTest::QUAD_COUNT];
-                        bool isDualSourceBlendTest = false;
-                        const VkColorComponentFlags *colorWriteMasks =
-                            (isESO && needsAltMasksDynamic ? BlendTest::s_altColorWriteMasks :
-                                                             BlendTest::s_colorWriteMasks);
+                        bool isDualSourceBlendTest                   = false;
+                        const VkColorComponentFlags *colorWriteMasks = BlendTest::s_colorWriteMasks;
 
                         for (int quadNdx = 0; quadNdx < BlendTest::QUAD_COUNT; quadNdx++)
                         {
@@ -2319,15 +2444,149 @@ tcu::TestCaseGroup *createBlendTests(tcu::TestContext &testCtx, PipelineConstruc
         clampTests->addChild(new ClampTest(testCtx, getFormatCaseName(format), testParams));
     }
 
+    // VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, with VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT (e.g. when using shader objects), has
+    // the following rule (Vulkan spec 1.4.313):
+    //
+    // If a shader object is bound to any graphics stage or the bound graphics pipeline was created with
+    // VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT, and the format of any color attachment is VK_FORMAT_E5B9G9R9_UFLOAT_PACK32,
+    // the corresponding element of the pColorWriteMasks parameter of vkCmdSetColorWriteMaskEXT must either include all of
+    // VK_COLOR_COMPONENT_R_BIT, VK_COLOR_COMPONENT_G_BIT, and VK_COLOR_COMPONENT_B_BIT, or none of them
+    const VkFormat dynamicMaskFormats[] = {VK_FORMAT_E5B9G9R9_UFLOAT_PACK32};
+
     if (genFormatTests)
+    {
+        de::MovePtr<tcu::TestCaseGroup> dynamicMaskFormatTests(new tcu::TestCaseGroup(testCtx, "format"));
+
+        for (size_t formatNdx = 0; formatNdx < DE_LENGTH_OF_ARRAY(dynamicMaskFormats); formatNdx++)
+        {
+            const VkFormat format = dynamicMaskFormats[formatNdx];
+
+            de::MovePtr<tcu::TestCaseGroup> formatTest(
+                new tcu::TestCaseGroup(testCtx, getFormatCaseName(format).c_str()));
+            de::MovePtr<tcu::TestCaseGroup> blendStateTests;
+            {
+                std::ostringstream blendStateDescription;
+                blendStateDescription << "Dynamic RGB mask blend tests. The constant color used in all tests is "
+                                      << BlendTest::s_blendConst;
+                blendStateTests = de::MovePtr<tcu::TestCaseGroup>(new tcu::TestCaseGroup(testCtx, "states"));
+            }
+
+            struct ColorMaskTestCase
+            {
+                const char *name;
+                VkColorComponentFlags masks[BlendTest::QUAD_COUNT];
+            };
+
+            const ColorMaskTestCase colorMaskTests[] = {
+                {"mask_0", {0, 0, 0, 0}},
+                {"mask_rgb",
+                 {VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT,
+                  VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT,
+                  VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT,
+                  VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT}},
+                {"mask_a",
+                 {VK_COLOR_COMPONENT_A_BIT, VK_COLOR_COMPONENT_A_BIT, VK_COLOR_COMPONENT_A_BIT,
+                  VK_COLOR_COMPONENT_A_BIT}},
+                {"mask_rgba",
+                 {VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                      VK_COLOR_COMPONENT_A_BIT,
+                  VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                      VK_COLOR_COMPONENT_A_BIT,
+                  VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                      VK_COLOR_COMPONENT_A_BIT,
+                  VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                      VK_COLOR_COMPONENT_A_BIT}}};
+
+            const VkPipelineColorBlendAttachmentState basicBlendStates[] = {
+                // No blending
+                {
+                    VK_FALSE,             // blendEnable
+                    VK_BLEND_FACTOR_ONE,  // srcColorBlendFactor
+                    VK_BLEND_FACTOR_ZERO, // dstColorBlendFactor
+                    VK_BLEND_OP_ADD,      // colorBlendOp
+                    VK_BLEND_FACTOR_ONE,  // srcAlphaBlendFactor
+                    VK_BLEND_FACTOR_ZERO, // dstAlphaBlendFactor
+                    VK_BLEND_OP_ADD,      // alphaBlendOp
+                    0                     // colorWriteMask (set later)
+                },
+                // Alpha blending
+                {
+                    VK_TRUE,                             // blendEnable
+                    VK_BLEND_FACTOR_SRC_ALPHA,           // srcColorBlendFactor
+                    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, // dstColorBlendFactor
+                    VK_BLEND_OP_ADD,                     // colorBlendOp
+                    VK_BLEND_FACTOR_ONE,                 // srcAlphaBlendFactor
+                    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, // dstAlphaBlendFactor
+                    VK_BLEND_OP_ADD,                     // alphaBlendOp
+                    0                                    // colorWriteMask (set later)
+                }};
+
+            for (size_t blendNdx = 0; blendNdx < DE_LENGTH_OF_ARRAY(basicBlendStates); blendNdx++)
+            {
+                for (size_t maskNdx = 0; maskNdx < DE_LENGTH_OF_ARRAY(colorMaskTests); maskNdx++)
+                {
+                    VkPipelineColorBlendAttachmentState quadBlendConfigs[BlendTest::QUAD_COUNT];
+
+                    for (int quadNdx = 0; quadNdx < BlendTest::QUAD_COUNT; quadNdx++)
+                    {
+                        quadBlendConfigs[quadNdx]                = basicBlendStates[blendNdx];
+                        quadBlendConfigs[quadNdx].colorWriteMask = colorMaskTests[maskNdx].masks[quadNdx];
+                    }
+
+                    std::string testName =
+                        std::string(colorMaskTests[maskNdx].name) + "_" + (blendNdx == 0 ? "no_blend" : "alpha_blend");
+
+                    blendStateTests->addChild(new DynamicMaskBlendTest(testCtx, testName, pipelineConstructionType,
+                                                                       format, quadBlendConfigs,
+                                                                       colorMaskTests[maskNdx].masks));
+                }
+            }
+
+            formatTest->addChild(blendStateTests.release());
+            dynamicMaskFormatTests->addChild(formatTest.release());
+        }
+
+        dynamicMaskTests->addChild(dynamicMaskFormatTests.release());
+    }
+
+    if (genFormatTests)
+    {
         blendTests->addChild(formatTests.release());
+        blendTests->addChild(dynamicMaskTests.release());
+    }
+
     blendTests->addChild(clampTests.release());
 
     if (genFormatTests)
     {
         dualSourceBlendTests->addChild(dualSourceFormatTests.release());
+#ifndef CTS_USES_VULKANSC
+        addDualBlendMultiAttachmentTests(testCtx, dualSourceBlendTests.operator->(), pipelineConstructionType);
+#endif
         blendTests->addChild(dualSourceBlendTests.release());
     }
+
+#ifndef CTS_USES_VULKANSC
+    if (genFormatTests)
+    {
+        using GroupPtr = de::MovePtr<tcu::TestCaseGroup>;
+        GroupPtr dynamicDualDisableGroup(new tcu::TestCaseGroup(testCtx, "dynamic_dual_disable"));
+
+        for (const uint32_t attCount : {1u, 2u, 8u})
+            for (const bool extraAttachment : {false, true})
+            {
+                const DynamicDualBlendDisableParams params{
+                    pipelineConstructionType,
+                    attCount,
+                    extraAttachment,
+                };
+                const auto testName = "att_count_" + std::to_string(attCount) + (extraAttachment ? "_plus_1" : "");
+                dynamicDualDisableGroup->addChild(new DynamicDualBlendDisableCase(testCtx, testName, params));
+            }
+
+        blendTests->addChild(dynamicDualDisableGroup.release());
+    }
+#endif
 
     return blendTests.release();
 }

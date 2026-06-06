@@ -91,9 +91,13 @@
 #include "vktSpvAsmFloatControls2Tests.hpp"
 #include "vktSpvAsmIntegerDotProductTests.hpp"
 #include "vktSpvAsmComputeShaderDerivativesTests.hpp"
+#include "vktSpvAsmFmaTests.hpp"
 #endif // CTS_USES_VULKANSC
 #include "vktSpvAsmPhysicalStorageBufferPointerTests.hpp"
+#include "vktSpvAsmUntypedPointersTests.hpp"
 #include "vktSpvAsmRawAccessChainTests.hpp"
+#include "vktSpvAsmLdexpTests.hpp"
+#include "vktSpvAsmMaint9VectorizationTests.hpp"
 
 #include <cmath>
 #include <limits>
@@ -1598,6 +1602,7 @@ tcu::TestCaseGroup *createOpAtomicGroup(tcu::TestContext &testCtx, bool useStora
         {
             spec.extensions.push_back("VK_KHR_vulkan_memory_model");
             spec.requestedVulkanFeatures.extVulkanMemoryModel.vulkanMemoryModel = true;
+            spec.spirvVersion                                                   = SPIRV_VERSION_1_3;
 
             // volatile, queuefamily scope
             specializations["SEMANTICS"] = "%volbit";
@@ -2123,14 +2128,14 @@ bool compareNMin(const std::vector<Resource> &, const vector<AllocationSp> &outp
     if (outputAllocs.size() != 1)
         return false;
 
-    const BufferSp &expectedOutput(expectedOutputs[0].getBuffer());
+    const Resource &expectedOutput = expectedOutputs[0];
     std::vector<uint8_t> data;
-    expectedOutput->getBytes(data);
+    expectedOutput.getBytes(data);
 
     const float *const expectedOutputAsFloat = reinterpret_cast<const float *>(&data.front());
     const float *const outputAsFloat         = static_cast<const float *>(outputAllocs[0]->getHostPtr());
 
-    for (size_t idx = 0; idx < expectedOutput->getByteSize() / sizeof(float); ++idx)
+    for (size_t idx = 0; idx < expectedOutput.getByteSize() / sizeof(float); ++idx)
     {
         const float f0 = expectedOutputAsFloat[idx];
         const float f1 = outputAsFloat[idx];
@@ -2247,14 +2252,14 @@ bool compareNMax(const std::vector<Resource> &, const vector<AllocationSp> &outp
     if (outputAllocs.size() != 1)
         return false;
 
-    const BufferSp &expectedOutput = expectedOutputs[0].getBuffer();
+    const Resource &expectedOutput = expectedOutputs[0];
     std::vector<uint8_t> data;
-    expectedOutput->getBytes(data);
+    expectedOutput.getBytes(data);
 
     const float *const expectedOutputAsFloat = reinterpret_cast<const float *>(&data.front());
     const float *const outputAsFloat         = static_cast<const float *>(outputAllocs[0]->getHostPtr());
 
-    for (size_t idx = 0; idx < expectedOutput->getByteSize() / sizeof(float); ++idx)
+    for (size_t idx = 0; idx < expectedOutput.getByteSize() / sizeof(float); ++idx)
     {
         const float f0 = expectedOutputAsFloat[idx];
         const float f1 = outputAsFloat[idx];
@@ -2370,14 +2375,14 @@ bool compareNClamp(const std::vector<Resource> &, const vector<AllocationSp> &ou
     if (outputAllocs.size() != 1)
         return false;
 
-    const BufferSp &expectedOutput = expectedOutputs[0].getBuffer();
+    const Resource &expectedOutput = expectedOutputs[0];
     std::vector<uint8_t> data;
-    expectedOutput->getBytes(data);
+    expectedOutput.getBytes(data);
 
     const float *const expectedOutputAsFloat = reinterpret_cast<const float *>(&data.front());
     const float *const outputAsFloat         = static_cast<const float *>(outputAllocs[0]->getHostPtr());
 
-    for (size_t idx = 0; idx < expectedOutput->getByteSize() / sizeof(float) / 2; ++idx)
+    for (size_t idx = 0; idx < expectedOutput.getByteSize() / sizeof(float) / 2; ++idx)
     {
         const float e0  = expectedOutputAsFloat[idx * 2];
         const float e1  = expectedOutputAsFloat[idx * 2 + 1];
@@ -2519,7 +2524,8 @@ tcu::TestCaseGroup *createOpNClampGroup(tcu::TestContext &testCtx)
     return group.release();
 }
 
-tcu::TestCaseGroup *createOpSRemComputeGroup(tcu::TestContext &testCtx, qpTestResult negFailResult)
+tcu::TestCaseGroup *createOpSRemComputeGroup(tcu::TestContext &testCtx, bool useMaintenance8,
+                                             qpTestResult negFailResult)
 {
     de::MovePtr<tcu::TestCaseGroup> group(new tcu::TestCaseGroup(testCtx, "opsrem"));
     de::Random rnd(deStringHash(group->getName()));
@@ -2604,13 +2610,24 @@ tcu::TestCaseGroup *createOpSRemComputeGroup(tcu::TestContext &testCtx, qpTestRe
         spec.failResult    = params.failResult;
         spec.failMessage   = params.failMessage;
 
+#ifndef CTS_USES_VULKANSC
+        if (useMaintenance8)
+        {
+            spec.requestedVulkanFeatures.extMaintenance8.maintenance8 = true;
+        }
+#else
+        DE_ASSERT(!useMaintenance8);
+        DE_UNREF(useMaintenance8); // For release builds.
+#endif
+
         group->addChild(new SpvAsmComputeShaderCase(testCtx, params.name, spec));
     }
 
     return group.release();
 }
 
-tcu::TestCaseGroup *createOpSRemComputeGroup64(tcu::TestContext &testCtx, qpTestResult negFailResult)
+tcu::TestCaseGroup *createOpSRemComputeGroup64(tcu::TestContext &testCtx, bool useMaintenance8,
+                                               qpTestResult negFailResult)
 {
     de::MovePtr<tcu::TestCaseGroup> group(new tcu::TestCaseGroup(testCtx, "opsrem64"));
     de::Random rnd(deStringHash(group->getName()));
@@ -2706,13 +2723,24 @@ tcu::TestCaseGroup *createOpSRemComputeGroup64(tcu::TestContext &testCtx, qpTest
 
         spec.requestedVulkanFeatures.coreFeatures.shaderInt64 = VK_TRUE;
 
+#ifndef CTS_USES_VULKANSC
+        if (useMaintenance8)
+        {
+            spec.requestedVulkanFeatures.extMaintenance8.maintenance8 = true;
+        }
+#else
+        DE_ASSERT(!useMaintenance8);
+        DE_UNREF(useMaintenance8); // For release builds.
+#endif
+
         group->addChild(new SpvAsmComputeShaderCase(testCtx, params.name, spec));
     }
 
     return group.release();
 }
 
-tcu::TestCaseGroup *createOpSModComputeGroup(tcu::TestContext &testCtx, qpTestResult negFailResult)
+tcu::TestCaseGroup *createOpSModComputeGroup(tcu::TestContext &testCtx, bool useMaintenance8,
+                                             qpTestResult negFailResult)
 {
     de::MovePtr<tcu::TestCaseGroup> group(new tcu::TestCaseGroup(testCtx, "opsmod"));
     de::Random rnd(deStringHash(group->getName()));
@@ -2817,13 +2845,24 @@ tcu::TestCaseGroup *createOpSModComputeGroup(tcu::TestContext &testCtx, qpTestRe
         spec.failResult    = params.failResult;
         spec.failMessage   = params.failMessage;
 
+#ifndef CTS_USES_VULKANSC
+        if (useMaintenance8)
+        {
+            spec.requestedVulkanFeatures.extMaintenance8.maintenance8 = true;
+        }
+#else
+        DE_ASSERT(!useMaintenance8);
+        DE_UNREF(useMaintenance8); // For release builds.
+#endif
+
         group->addChild(new SpvAsmComputeShaderCase(testCtx, params.name, spec));
     }
 
     return group.release();
 }
 
-tcu::TestCaseGroup *createOpSModComputeGroup64(tcu::TestContext &testCtx, qpTestResult negFailResult)
+tcu::TestCaseGroup *createOpSModComputeGroup64(tcu::TestContext &testCtx, bool useMaintenance8,
+                                               qpTestResult negFailResult)
 {
     de::MovePtr<tcu::TestCaseGroup> group(new tcu::TestCaseGroup(testCtx, "opsmod64"));
     de::Random rnd(deStringHash(group->getName()));
@@ -2938,6 +2977,16 @@ tcu::TestCaseGroup *createOpSModComputeGroup64(tcu::TestContext &testCtx, qpTest
         spec.failMessage   = params.failMessage;
 
         spec.requestedVulkanFeatures.coreFeatures.shaderInt64 = VK_TRUE;
+
+#ifndef CTS_USES_VULKANSC
+        if (useMaintenance8)
+        {
+            spec.requestedVulkanFeatures.extMaintenance8.maintenance8 = true;
+        }
+#else
+        DE_ASSERT(!useMaintenance8);
+        DE_UNREF(useMaintenance8); // For release builds.
+#endif
 
         group->addChild(new SpvAsmComputeShaderCase(testCtx, params.name, spec));
     }
@@ -5727,8 +5776,7 @@ tcu::TestCaseGroup *createOpConstantNullGroup(tcu::TestContext &testCtx)
                                         "%fmat33    = OpTypeMatrix %fvec3 3\n"
                                         "%const100  = OpConstant %u32 100\n"
                                         "%uarr100   = OpTypeArray %i32 %const100\n"
-                                        "%struct    = OpTypeStruct %f32 %i32 %u32\n"
-                                        "%pointer   = OpTypePointer Function %i32\n" +
+                                        "%struct    = OpTypeStruct %f32 %i32 %u32\n" +
                                         string(getComputeAsmInputOutputBuffer()) +
 
                                         "%null      = OpConstantNull ${TYPE}\n"
@@ -5758,7 +5806,6 @@ tcu::TestCaseGroup *createOpConstantNullGroup(tcu::TestContext &testCtx)
     cases.push_back(CaseParameter("matrix", "%fmat33"));
     cases.push_back(CaseParameter("array", "%uarr100"));
     cases.push_back(CaseParameter("struct", "%struct"));
-    cases.push_back(CaseParameter("pointer", "%pointer"));
 
     fillRandomScalars(rnd, 1.f, 100.f, &positiveFloats[0], numElements);
 
@@ -7255,46 +7302,46 @@ tcu::TestCaseGroup *createOpUndefGroup(tcu::TestContext &testCtx)
     const int numElements = 100;
     vector<float> positiveFloats(numElements, 0);
     vector<float> negativeFloats(numElements, 0);
-    const StringTemplate shaderTemplate(string(getComputeAsmShaderPreamble()) +
+    const StringTemplate shaderTemplate(
+        string(getComputeAsmShaderPreamble("${CAPABILITY}", "${EXTENSION}", "", "", "")) +
 
-                                        "OpSource GLSL 430\n"
-                                        "OpName %main           \"main\"\n"
-                                        "OpName %id             \"gl_GlobalInvocationID\"\n"
+        "OpSource GLSL 430\n"
+        "OpName %main           \"main\"\n"
+        "OpName %id             \"gl_GlobalInvocationID\"\n"
 
-                                        "OpDecorate %id BuiltIn GlobalInvocationId\n"
+        "OpDecorate %id BuiltIn GlobalInvocationId\n"
 
-                                        + string(getComputeAsmInputOutputBufferTraits()) +
-                                        string(getComputeAsmCommonTypes()) +
-                                        "%uvec2     = OpTypeVector %u32 2\n"
-                                        "%fvec4     = OpTypeVector %f32 4\n"
-                                        "%fmat33    = OpTypeMatrix %fvec3 3\n"
-                                        "%image     = OpTypeImage %f32 2D 0 0 0 1 Unknown\n"
-                                        "%sampler   = OpTypeSampler\n"
-                                        "%simage    = OpTypeSampledImage %image\n"
-                                        "%const100  = OpConstant %u32 100\n"
-                                        "%uarr100   = OpTypeArray %i32 %const100\n"
-                                        "%struct    = OpTypeStruct %f32 %i32 %u32\n"
-                                        "%pointer   = OpTypePointer Function %i32\n" +
-                                        string(getComputeAsmInputOutputBuffer()) +
+        + string(getComputeAsmInputOutputBufferTraits()) + string(getComputeAsmCommonTypes()) +
+        "%uvec2     = OpTypeVector %u32 2\n"
+        "%fvec4     = OpTypeVector %f32 4\n"
+        "%fmat33    = OpTypeMatrix %fvec3 3\n"
+        "%image     = OpTypeImage %f32 2D 0 0 0 1 Unknown\n"
+        "%sampler   = OpTypeSampler\n"
+        "%simage    = OpTypeSampledImage %image\n"
+        "%const100  = OpConstant %u32 100\n"
+        "%uarr100   = OpTypeArray %i32 %const100\n"
+        "%struct    = OpTypeStruct %f32 %i32 %u32\n"
+        "%pointer   = OpTypePointer Function %i32\n" +
+        string(getComputeAsmInputOutputBuffer()) +
 
-                                        "%id        = OpVariable %uvec3ptr Input\n"
-                                        "%zero      = OpConstant %i32 0\n"
+        "%id        = OpVariable %uvec3ptr Input\n"
+        "%zero      = OpConstant %i32 0\n"
 
-                                        "%main      = OpFunction %void None %voidf\n"
-                                        "%label     = OpLabel\n"
+        "%main      = OpFunction %void None %voidf\n"
+        "%label     = OpLabel\n"
 
-                                        "%undef     = OpUndef ${TYPE}\n"
+        "%undef     = OpUndef ${TYPE}\n"
 
-                                        "%idval     = OpLoad %uvec3 %id\n"
-                                        "%x         = OpCompositeExtract %u32 %idval 0\n"
+        "%idval     = OpLoad %uvec3 %id\n"
+        "%x         = OpCompositeExtract %u32 %idval 0\n"
 
-                                        "%inloc     = OpAccessChain %f32ptr %indata %zero %x\n"
-                                        "%inval     = OpLoad %f32 %inloc\n"
-                                        "%neg       = OpFNegate %f32 %inval\n"
-                                        "%outloc    = OpAccessChain %f32ptr %outdata %zero %x\n"
-                                        "             OpStore %outloc %neg\n"
-                                        "             OpReturn\n"
-                                        "             OpFunctionEnd\n");
+        "%inloc     = OpAccessChain %f32ptr %indata %zero %x\n"
+        "%inval     = OpLoad %f32 %inloc\n"
+        "%neg       = OpFNegate %f32 %inval\n"
+        "%outloc    = OpAccessChain %f32ptr %outdata %zero %x\n"
+        "             OpStore %outloc %neg\n"
+        "             OpReturn\n"
+        "             OpFunctionEnd\n");
 
     cases.push_back(CaseParameter("bool", "%bool"));
     cases.push_back(CaseParameter("sint32", "%i32"));
@@ -7321,8 +7368,19 @@ tcu::TestCaseGroup *createOpUndefGroup(tcu::TestContext &testCtx)
         map<string, string> specializations;
         ComputeShaderSpec spec;
 
-        specializations["TYPE"] = cases[caseNdx].param;
-        spec.assembly           = shaderTemplate.specialize(specializations);
+        // OpUndef with a pointer type requires the VariablePointers capability.
+        string capability = "";
+        string extension  = "";
+        if (strcmp(cases[caseNdx].name, "pointer") == 0)
+        {
+            spec.extensions.push_back("VK_KHR_variable_pointers");
+            capability = "OpCapability VariablePointers\n";
+            extension  = "OpExtension \"SPV_KHR_variable_pointers\"\n";
+        }
+        specializations["CAPABILITY"] = capability;
+        specializations["EXTENSION"]  = extension;
+        specializations["TYPE"]       = cases[caseNdx].param;
+        spec.assembly                 = shaderTemplate.specialize(specializations);
         spec.inputs.push_back(BufferSp(new Float32Buffer(positiveFloats)));
         spec.outputs.push_back(BufferSp(new Float32Buffer(negativeFloats)));
         spec.numWorkGroups = IVec3(numElements, 1, 1);
@@ -10266,7 +10324,8 @@ tcu::TestCaseGroup *createFRemTests(tcu::TestContext &testCtx)
 }
 
 // Test for the OpSRem instruction.
-tcu::TestCaseGroup *createOpSRemGraphicsTests(tcu::TestContext &testCtx, qpTestResult negFailResult)
+tcu::TestCaseGroup *createOpSRemGraphicsTests(tcu::TestContext &testCtx, bool useMaintenance8,
+                                              qpTestResult negFailResult)
 {
     de::MovePtr<tcu::TestCaseGroup> testGroup(new tcu::TestCaseGroup(testCtx, "srem"));
     map<string, string> fragments;
@@ -10341,15 +10400,29 @@ tcu::TestCaseGroup *createOpSRemGraphicsTests(tcu::TestContext &testCtx, qpTestR
                 RGBA(params.results[i][0] + 128, params.results[i][1] + 128, params.results[i][2] + 128, 255);
         }
 
-        createTestsForAllStages(params.name, inputColors, outputColors, fragments, testGroup.get(), params.failResult,
-                                params.failMessageTemplate);
+        std::vector<std::string> extensions;
+        VulkanFeatures requestedVulkanFeatures;
+#ifndef CTS_USES_VULKANSC
+        if (useMaintenance8)
+        {
+            requestedVulkanFeatures.extMaintenance8.maintenance8 = true;
+        }
+#else
+        DE_ASSERT(!useMaintenance8);
+        DE_UNREF(useMaintenance8); // For release builds.
+#endif
+
+        createTestsForAllStages(params.name, inputColors, outputColors, fragments, SpecConstants(), PushConstants(),
+                                GraphicsResources(), GraphicsInterfaces(), extensions, requestedVulkanFeatures,
+                                testGroup.get(), params.failResult, params.failMessageTemplate);
     }
 
     return testGroup.release();
 }
 
 // Test for the OpSMod instruction.
-tcu::TestCaseGroup *createOpSModGraphicsTests(tcu::TestContext &testCtx, qpTestResult negFailResult)
+tcu::TestCaseGroup *createOpSModGraphicsTests(tcu::TestContext &testCtx, bool useMaintenance8,
+                                              qpTestResult negFailResult)
 {
     de::MovePtr<tcu::TestCaseGroup> testGroup(new tcu::TestCaseGroup(testCtx, "smod"));
     map<string, string> fragments;
@@ -10424,8 +10497,21 @@ tcu::TestCaseGroup *createOpSModGraphicsTests(tcu::TestContext &testCtx, qpTestR
                 RGBA(params.results[i][0] + 128, params.results[i][1] + 128, params.results[i][2] + 128, 255);
         }
 
-        createTestsForAllStages(params.name, inputColors, outputColors, fragments, testGroup.get(), params.failResult,
-                                params.failMessageTemplate);
+        std::vector<std::string> extensions;
+        VulkanFeatures requestedVulkanFeatures;
+#ifndef CTS_USES_VULKANSC
+        if (useMaintenance8)
+        {
+            requestedVulkanFeatures.extMaintenance8.maintenance8 = true;
+        }
+#else
+        DE_ASSERT(!useMaintenance8);
+        DE_UNREF(useMaintenance8); // For release builds.
+#endif
+
+        createTestsForAllStages(params.name, inputColors, outputColors, fragments, SpecConstants(), PushConstants(),
+                                GraphicsResources(), GraphicsInterfaces(), extensions, requestedVulkanFeatures,
+                                testGroup.get(), params.failResult, params.failMessageTemplate);
     }
     return testGroup.release();
 }
@@ -21207,10 +21293,10 @@ tcu::TestCaseGroup *createInstructionTests(tcu::TestContext &testCtx)
     computeTests->addChild(createOpQuantizeToF16Group(testCtx, false));
     computeTests->addChild(createOpQuantizeToF16Group(testCtx, true));
     computeTests->addChild(createOpFRemGroup(testCtx));
-    computeTests->addChild(createOpSRemComputeGroup(testCtx, QP_TEST_RESULT_PASS));
-    computeTests->addChild(createOpSRemComputeGroup64(testCtx, QP_TEST_RESULT_PASS));
-    computeTests->addChild(createOpSModComputeGroup(testCtx, QP_TEST_RESULT_PASS));
-    computeTests->addChild(createOpSModComputeGroup64(testCtx, QP_TEST_RESULT_PASS));
+    computeTests->addChild(createOpSRemComputeGroup(testCtx, false, QP_TEST_RESULT_PASS));
+    computeTests->addChild(createOpSRemComputeGroup64(testCtx, false, QP_TEST_RESULT_PASS));
+    computeTests->addChild(createOpSModComputeGroup(testCtx, false, QP_TEST_RESULT_PASS));
+    computeTests->addChild(createOpSModComputeGroup64(testCtx, false, QP_TEST_RESULT_PASS));
 #ifndef CTS_USES_VULKANSC
     computeTests->addChild(createOpSDotKHRComputeGroup(testCtx));
     computeTests->addChild(createOpUDotKHRComputeGroup(testCtx));
@@ -21218,6 +21304,7 @@ tcu::TestCaseGroup *createInstructionTests(tcu::TestContext &testCtx)
     computeTests->addChild(createOpSDotAccSatKHRComputeGroup(testCtx));
     computeTests->addChild(createOpUDotAccSatKHRComputeGroup(testCtx));
     computeTests->addChild(createOpSUDotAccSatKHRComputeGroup(testCtx));
+    computeTests->addChild(createOpFmaComputeGroup(testCtx));
 #endif // CTS_USES_VULKANSC
     computeTests->addChild(createConvertComputeTests(testCtx, "OpSConvert", "sconvert"));
     computeTests->addChild(createConvertComputeTests(testCtx, "OpUConvert", "uconvert"));
@@ -21236,8 +21323,8 @@ tcu::TestCaseGroup *createInstructionTests(tcu::TestContext &testCtx)
     {
         de::MovePtr<tcu::TestCaseGroup> computeAndroidTests(new tcu::TestCaseGroup(testCtx, "android"));
 
-        computeAndroidTests->addChild(createOpSRemComputeGroup(testCtx, QP_TEST_RESULT_QUALITY_WARNING));
-        computeAndroidTests->addChild(createOpSModComputeGroup(testCtx, QP_TEST_RESULT_QUALITY_WARNING));
+        computeAndroidTests->addChild(createOpSRemComputeGroup(testCtx, false, QP_TEST_RESULT_QUALITY_WARNING));
+        computeAndroidTests->addChild(createOpSModComputeGroup(testCtx, false, QP_TEST_RESULT_QUALITY_WARNING));
 
         computeTests->addChild(computeAndroidTests.release());
     }
@@ -21280,11 +21367,25 @@ tcu::TestCaseGroup *createInstructionTests(tcu::TestContext &testCtx)
     computeTests->addChild(create64bitCompareComputeGroup(testCtx));
 #ifndef CTS_USES_VULKANSC
     computeTests->addChild(createOpArrayLengthComputeGroup(testCtx));
+    computeTests->addChild(createUntypedPointersTestGroup(testCtx));
     computeTests->addChild(createComputeShaderDerivativesTests(testCtx));
 #endif // CTS_USES_VULKANSC
     computeTests->addChild(createPhysicalStorageBufferTestGroup(testCtx));
     computeTests->addChild(createOpMulExtendedGroup(testCtx));
     computeTests->addChild(createRawAccessChainGroup(testCtx));
+#ifndef CTS_USES_VULKANSC
+    {
+        de::MovePtr<tcu::TestCaseGroup> maintenance8ComputeTests(new tcu::TestCaseGroup(testCtx, "maintenance8"));
+
+        maintenance8ComputeTests->addChild(createOpSRemComputeGroup(testCtx, true, QP_TEST_RESULT_FAIL));
+        maintenance8ComputeTests->addChild(createOpSRemComputeGroup64(testCtx, true, QP_TEST_RESULT_FAIL));
+        maintenance8ComputeTests->addChild(createOpSModComputeGroup(testCtx, true, QP_TEST_RESULT_FAIL));
+        maintenance8ComputeTests->addChild(createOpSModComputeGroup64(testCtx, true, QP_TEST_RESULT_FAIL));
+
+        computeTests->addChild(maintenance8ComputeTests.release());
+    }
+    computeTests->addChild(createLdexpGroup(testCtx));
+#endif // CTS_USES_VULKANSC
 
     graphicsTests->addChild(createCrossStageInterfaceTests(testCtx));
     graphicsTests->addChild(createSpivVersionCheckTests(testCtx, !testComputePipeline));
@@ -21311,14 +21412,14 @@ tcu::TestCaseGroup *createInstructionTests(tcu::TestContext &testCtx)
     graphicsTests->addChild(createBarrierTests(testCtx));
     graphicsTests->addChild(createDecorationGroupTests(testCtx));
     graphicsTests->addChild(createFRemTests(testCtx));
-    graphicsTests->addChild(createOpSRemGraphicsTests(testCtx, QP_TEST_RESULT_PASS));
-    graphicsTests->addChild(createOpSModGraphicsTests(testCtx, QP_TEST_RESULT_PASS));
+    graphicsTests->addChild(createOpSRemGraphicsTests(testCtx, false, QP_TEST_RESULT_PASS));
+    graphicsTests->addChild(createOpSModGraphicsTests(testCtx, false, QP_TEST_RESULT_PASS));
 
     {
         de::MovePtr<tcu::TestCaseGroup> graphicsAndroidTests(new tcu::TestCaseGroup(testCtx, "android"));
 
-        graphicsAndroidTests->addChild(createOpSRemGraphicsTests(testCtx, QP_TEST_RESULT_QUALITY_WARNING));
-        graphicsAndroidTests->addChild(createOpSModGraphicsTests(testCtx, QP_TEST_RESULT_QUALITY_WARNING));
+        graphicsAndroidTests->addChild(createOpSRemGraphicsTests(testCtx, false, QP_TEST_RESULT_QUALITY_WARNING));
+        graphicsAndroidTests->addChild(createOpSModGraphicsTests(testCtx, false, QP_TEST_RESULT_QUALITY_WARNING));
 
         graphicsTests->addChild(graphicsAndroidTests.release());
     }
@@ -21359,6 +21460,16 @@ tcu::TestCaseGroup *createInstructionTests(tcu::TestContext &testCtx)
     graphicsTests->addChild(createEarlyAndLateFragmentTests(testCtx));
     graphicsTests->addChild(createOpExecutionModeTests(testCtx));
     graphicsTests->addChild(createMixedRelaxedPrecisionOperandsTests(testCtx));
+#ifndef CTS_USES_VULKANSC
+    {
+        de::MovePtr<tcu::TestCaseGroup> maintenance8GraphicsTests(new tcu::TestCaseGroup(testCtx, "maintenance8"));
+
+        maintenance8GraphicsTests->addChild(createOpSRemGraphicsTests(testCtx, true, QP_TEST_RESULT_FAIL));
+        maintenance8GraphicsTests->addChild(createOpSModGraphicsTests(testCtx, true, QP_TEST_RESULT_FAIL));
+
+        graphicsTests->addChild(maintenance8GraphicsTests.release());
+    }
+#endif // CTS_USES_VULKANSC
 
     instructionTests->addChild(computeTests.release());
     instructionTests->addChild(graphicsTests.release());
@@ -21369,6 +21480,7 @@ tcu::TestCaseGroup *createInstructionTests(tcu::TestContext &testCtx)
     instructionTests->addChild(createQueryGroup(testCtx));
     instructionTests->addChild(createTrinaryMinMaxGroup(testCtx));
     instructionTests->addChild(createTerminateInvocationGroup(testCtx));
+    instructionTests->addChild(createMaint9VectorizationTests(testCtx));
 
     return instructionTests.release();
 }

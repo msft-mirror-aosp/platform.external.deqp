@@ -394,7 +394,10 @@ void DrawIndexedTestCase::checkSupport(Context &context) const
         context.requireDeviceFunctionality("VK_EXT_multi_draw");
     if (m_robustnessVersion == 2)
     {
-        context.requireDeviceFunctionality("VK_EXT_robustness2");
+        if (!context.isDeviceFunctionalitySupported("VK_KHR_robustness2") &&
+            !context.isDeviceFunctionalitySupported("VK_EXT_robustness2"))
+
+            TCU_THROW(NotSupportedError, "VK_KHR_robustness2 and VK_EXT_robustness2 are not supported");
 
         const auto &vki           = context.getInstanceInterface();
         const auto physicalDevice = context.getPhysicalDevice();
@@ -420,6 +423,9 @@ void DrawIndexedTestCase::createDeviceAndDriver(Context &context,
 
     void **nextPtr = &features2.pNext;
 
+    VkPhysicalDeviceScalarBlockLayoutFeatures sblFeatures = initVulkanStructure();
+    sblFeatures.scalarBlockLayout                         = true;
+
 #ifndef CTS_USES_VULKANSC
     VkPhysicalDeviceMultiDrawFeaturesEXT multiDrawFeatures = initVulkanStructure();
     if (m_testMode == TestMode::TM_DRAW_MULTI_INDEXED)
@@ -441,7 +447,12 @@ void DrawIndexedTestCase::createDeviceAndDriver(Context &context,
     if ((m_testMode == TestMode::TM_DRAW_INDEXED_INDIRECT_COUNT) && (apiVersion > VK_MAKE_API_VERSION(0, 1, 1, 0)))
     {
         vulkan12Features.drawIndirectCount = true;
+        vulkan12Features.scalarBlockLayout = true;
         addToChainVulkanStructure(&nextPtr, vulkan12Features);
+    }
+    else
+    {
+        addToChainVulkanStructure(&nextPtr, sblFeatures);
     }
 
 #ifndef CTS_USES_VULKANSC
@@ -687,6 +698,7 @@ tcu::TestStatus BindIndexBuffer2Instance::iterate(void)
         vertices.size() * sizeof(tcu::Vec4), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     BufferWithMemory vertexBuffer(vk, device, allocator, vertexBufferInfo, MemoryRequirement::HostVisible);
     deMemcpy(vertexBuffer.getAllocation().getHostPtr(), vertices.data(), vertices.size() * sizeof(tcu::Vec4));
+    flushAlloc(vk, device, vertexBuffer.getAllocation());
 
     // build index data
     const uint32_t leadingCount = m_params.leadingCount;
@@ -725,6 +737,7 @@ tcu::TestStatus BindIndexBuffer2Instance::iterate(void)
         makeBufferCreateInfo(allocSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     BufferWithMemory indexBuffer(vk, device, allocator, indexBufferInfo, MemoryRequirement::HostVisible);
     deMemcpy(indexBuffer.getAllocation().getHostPtr(), indices.data(), size_t(allocSize));
+    flushAlloc(vk, device, indexBuffer.getAllocation());
 
     // create indirect buffer
     const vk::VkDrawIndexedIndirectCommand drawIndirectCommand{
@@ -740,6 +753,7 @@ tcu::TestStatus BindIndexBuffer2Instance::iterate(void)
     if ((m_params.mode == TM_DRAW_INDEXED_INDIRECT) || (m_params.mode == TM_DRAW_INDEXED_INDIRECT_COUNT))
     {
         deMemcpy(indirectBuffer.getAllocation().getHostPtr(), &drawIndirectCommand, sizeof(drawIndirectCommand));
+        flushAlloc(vk, device, indirectBuffer.getAllocation());
     }
 
     // create indirect count buffer
@@ -750,6 +764,7 @@ tcu::TestStatus BindIndexBuffer2Instance::iterate(void)
     if (m_params.mode == TM_DRAW_INDEXED_INDIRECT_COUNT)
     {
         *static_cast<uint32_t *>(indirectCountBuffer.getAllocation().getHostPtr()) = 1u;
+        flushAlloc(vk, device, indirectCountBuffer.getAllocation());
     }
 
     // create output buffer that will be used to read rendered image

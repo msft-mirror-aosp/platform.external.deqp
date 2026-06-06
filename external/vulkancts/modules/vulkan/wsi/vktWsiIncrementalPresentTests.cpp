@@ -88,16 +88,13 @@ CustomInstance createInstanceWithWsi(Context &context, const Extensions &support
     if (isDisplaySurface(wsiType))
         extensions.push_back("VK_KHR_display");
 
+    // VUID-VkSwapchainCreateInfoKHR-imageColorSpace-parameter
+    if (isExtensionStructSupported(supportedExtensions, vk::RequiredExtension("VK_EXT_swapchain_colorspace")))
+        extensions.push_back("VK_EXT_swapchain_colorspace");
+
     checkAllSupported(supportedExtensions, extensions);
 
     return vkt::createCustomInstanceWithExtensions(context, extensions);
-}
-
-vk::VkPhysicalDeviceFeatures getDeviceNullFeatures(void)
-{
-    vk::VkPhysicalDeviceFeatures features;
-    deMemset(&features, 0, sizeof(features));
-    return features;
 }
 
 vk::Move<vk::VkDevice> createDeviceWithWsi(const vk::PlatformInterface &vkp, vk::VkInstance instance,
@@ -110,21 +107,38 @@ vk::Move<vk::VkDevice> createDeviceWithWsi(const vk::PlatformInterface &vkp, vk:
     const vk::VkDeviceQueueCreateInfo queueInfos[] = {{vk::VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr,
                                                        (vk::VkDeviceQueueCreateFlags)0, queueFamilyIndex,
                                                        DE_LENGTH_OF_ARRAY(queuePriorities), &queuePriorities[0]}};
-    const vk::VkPhysicalDeviceFeatures features    = getDeviceNullFeatures();
-    const char *const extensions[]                 = {"VK_KHR_swapchain", "VK_KHR_incremental_present"};
+
+    vk::VkPhysicalDeviceFeatures2 features                                            = vk::initVulkanStructure();
+    vk::VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR fifoLatestReadyFeatures = vk::initVulkanStructure();
+    fifoLatestReadyFeatures.presentModeFifoLatestReady                                = VK_TRUE;
+
+    std::vector<const char *> extensions;
+    extensions.push_back("VK_KHR_swapchain");
+    if (requiresIncrementalPresent)
+        extensions.push_back("VK_KHR_incremental_present");
+
+    // VUID-VkSwapchainCreateInfoKHR-imageColorSpace-parameter
+    if (isExtensionStructSupported(supportedExtensions, vk::RequiredExtension("VK_EXT_swapchain_colorspace")))
+        extensions.push_back("VK_EXT_swapchain_colorspace");
+
+    if (isExtensionStructSupported(supportedExtensions, vk::RequiredExtension("VK_EXT_present_mode_fifo_latest_ready")))
+    {
+        extensions.push_back("VK_EXT_present_mode_fifo_latest_ready");
+        features.pNext = &fifoLatestReadyFeatures;
+    }
 
     const vk::VkDeviceCreateInfo deviceParams = {vk::VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                                                 nullptr,
+                                                 &features,
                                                  (vk::VkDeviceCreateFlags)0,
                                                  DE_LENGTH_OF_ARRAY(queueInfos),
                                                  &queueInfos[0],
                                                  0u,
                                                  nullptr,
-                                                 requiresIncrementalPresent ? 2u : 1u,
-                                                 DE_ARRAY_BEGIN(extensions),
-                                                 &features};
+                                                 static_cast<uint32_t>(extensions.size()),
+                                                 extensions.data(),
+                                                 nullptr};
 
-    for (int ndx = 0; ndx < DE_LENGTH_OF_ARRAY(extensions); ++ndx)
+    for (size_t ndx = 0; ndx < extensions.size(); ++ndx)
     {
         if (!isExtensionStructSupported(supportedExtensions, vk::RequiredExtension(extensions[ndx])))
             TCU_THROW(NotSupportedError, (string(extensions[ndx]) + " is not supported").c_str());
@@ -430,6 +444,12 @@ vk::Move<vk::VkPipeline> createPipeline(const vk::DeviceInterface &vkd, vk::VkDe
     const std::vector<vk::VkViewport> viewports(1, vk::makeViewport(tcu::UVec2(width, height)));
     const std::vector<vk::VkRect2D> scissors(1, vk::makeRect2D(tcu::UVec2(width, height)));
 
+    // VUID-vkCmdDraw-None-08608
+    const vk::VkDynamicState dynamicStates[]                          = {vk::VK_DYNAMIC_STATE_SCISSOR};
+    const vk::VkPipelineDynamicStateCreateInfo dynamicStateCreateInfo = {
+        vk::VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0u, DE_LENGTH_OF_ARRAY(dynamicStates),
+        dynamicStates};
+
     return vk::makeGraphicsPipeline(
         vkd,                  // const DeviceInterface&                        vk
         device,               // const VkDevice                                device
@@ -445,7 +465,12 @@ vk::Move<vk::VkPipeline> createPipeline(const vk::DeviceInterface &vkd, vk::VkDe
         vk::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, // const VkPrimitiveTopology                     topology
         0u,                                      // const uint32_t                                subpass
         0u,                                      // const uint32_t                                patchControlPoints
-        &vertexInputState); // const VkPipelineVertexInputStateCreateInfo*   vertexInputStateCreateInfo
+        &vertexInputState,        // const VkPipelineVertexInputStateCreateInfo*   vertexInputStateCreateInfo
+        nullptr,                  // const VkPipelineRasterizationStateCreateInfo* rasterizationStateCreateInfo
+        nullptr,                  // const VkPipelineMultisampleStateCreateInfo*   multisampleStateCreateInfo
+        nullptr,                  // const VkPipelineDepthStencilStateCreateInfo*  depthStencilStateCreateInfo
+        nullptr,                  // const VkPipelineColorBlendStateCreateInfo*    colorBlendStateCreateInfo
+        &dynamicStateCreateInfo); // const VkPipelineDynamicStateCreateInfo*       dynamicStateCreateInfo
 }
 
 vk::Move<vk::VkPipelineLayout> createPipelineLayout(const vk::DeviceInterface &vkd, vk::VkDevice device)
@@ -490,6 +515,7 @@ private:
     const CustomInstance m_instance;
     const vk::InstanceDriver &m_vki;
     const vk::VkPhysicalDevice m_physicalDevice;
+    const vk::wsi::Type m_wsiType;
     const de::UniquePtr<vk::wsi::Display> m_nativeDisplay;
     const de::UniquePtr<vk::wsi::Window> m_nativeWindow;
     const vk::Unique<vk::VkSurfaceKHR> m_surface;
@@ -542,6 +568,37 @@ private:
     void deinitSwapchainResources(void);
     void render(void);
 };
+
+// Select representative surface formats: one SRGB_NONLINEAR
+// and one extended color space format to validate VK_EXT_swapchain_colorspace functionality
+vector<vk::VkSurfaceFormatKHR> selectRepresentativeFormats(const vector<vk::VkSurfaceFormatKHR> &formats)
+{
+    vector<vk::VkSurfaceFormatKHR> result;
+
+    for (const auto &fmt : formats)
+    {
+        if (fmt.colorSpace == vk::VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+        {
+            result.push_back(fmt);
+            break;
+        }
+    }
+
+    for (const auto &fmt : formats)
+    {
+        if (fmt.colorSpace != vk::VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+        {
+            result.push_back(fmt);
+            break;
+        }
+    }
+
+    // If no formats matched use whatever is available
+    if (result.empty() && !formats.empty())
+        result.push_back(formats[0]);
+
+    return result;
+}
 
 std::vector<vk::VkSwapchainCreateInfoKHR> generateSwapchainConfigs(
     vk::VkSurfaceKHR surface, const uint32_t *queueFamilyIndex, Scaling scaling,
@@ -600,13 +657,16 @@ std::vector<vk::VkSwapchainCreateInfoKHR> generateSwapchainConfigs(
             TCU_THROW(NotSupportedError, "Composite alpha not supported");
     }
 
-    for (size_t formatNdx = 0; formatNdx < formats.size(); formatNdx++)
+    // Select representative subset of formats to avoid testing all color space variations
+    const vector<vk::VkSurfaceFormatKHR> selectedFormats = selectRepresentativeFormats(formats);
+
+    for (size_t formatNdx = 0; formatNdx < selectedFormats.size(); formatNdx++)
     {
 
         const vk::VkSurfaceTransformFlagBitsKHR preTransform = (vk::VkSurfaceTransformFlagBitsKHR)transform;
         const vk::VkCompositeAlphaFlagBitsKHR compositeAlpha = (vk::VkCompositeAlphaFlagBitsKHR)alpha;
-        const vk::VkFormat imageFormat                       = formats[formatNdx].format;
-        const vk::VkColorSpaceKHR imageColorSpace            = formats[formatNdx].colorSpace;
+        const vk::VkFormat imageFormat                       = selectedFormats[formatNdx].format;
+        const vk::VkColorSpaceKHR imageColorSpace            = selectedFormats[formatNdx].colorSpace;
         const vk::VkSwapchainCreateInfoKHR createInfo        = {vk::VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
                                                                 nullptr,
                                                                 0u,
@@ -663,6 +723,7 @@ IncrementalPresentTestInstance::IncrementalPresentTestInstance(Context &context,
     , m_instance(createInstanceWithWsi(context, m_instanceExtensions, testConfig.wsiType))
     , m_vki(m_instance.getDriver())
     , m_physicalDevice(vk::chooseDevice(m_vki, m_instance, context.getTestContext().getCommandLine()))
+    , m_wsiType(testConfig.wsiType)
     , m_nativeDisplay(createDisplay(context.getTestContext().getPlatform().getVulkanPlatform(), m_instanceExtensions,
                                     testConfig.wsiType))
     , m_nativeWindow(createWindow(*m_nativeDisplay, tcu::Nothing))
@@ -720,7 +781,7 @@ void IncrementalPresentTestInstance::initSwapchainResources(void)
     const uint32_t imageHeight     = m_swapchainConfigs[m_swapchainConfigNdx].imageExtent.height;
     const vk::VkFormat imageFormat = m_swapchainConfigs[m_swapchainConfigNdx].imageFormat;
 
-    m_swapchain       = vk::createSwapchainKHR(m_vkd, *m_device, &m_swapchainConfigs[m_swapchainConfigNdx]);
+    m_swapchain       = createWsiSwapchain(m_wsiType, m_vkd, *m_device, &m_swapchainConfigs[m_swapchainConfigNdx]);
     m_swapchainImages = vk::wsi::getSwapchainImages(m_vkd, *m_device, *m_swapchain);
 
     m_imageNextFrames.resize(m_swapchainImages.size(), 0);
@@ -786,10 +847,12 @@ void IncrementalPresentTestInstance::deinitSwapchainResources(void)
 
 void IncrementalPresentTestInstance::render(void)
 {
-    const uint64_t foreverNs = 0xFFFFFFFFFFFFFFFFul;
-    const vk::VkFence fence  = m_fences[m_frameNdx % m_fences.size()];
-    const uint32_t width     = m_swapchainConfigs[m_swapchainConfigNdx].imageExtent.width;
-    const uint32_t height    = m_swapchainConfigs[m_swapchainConfigNdx].imageExtent.height;
+    // VUID-vkAcquireNextImageKHR-surface-07783
+    const uint64_t kAcquireImageTimeout = 10000000000ul;
+    const uint64_t foreverNs            = 0xFFFFFFFFFFFFFFFFul;
+    const vk::VkFence fence             = m_fences[m_frameNdx % m_fences.size()];
+    const uint32_t width                = m_swapchainConfigs[m_swapchainConfigNdx].imageExtent.width;
+    const uint32_t height               = m_swapchainConfigs[m_swapchainConfigNdx].imageExtent.height;
     size_t imageNextFrame;
 
     // Throttle execution
@@ -808,8 +871,8 @@ void IncrementalPresentTestInstance::render(void)
     uint32_t imageIndex;
 
     // Acquire next image
-    VK_CHECK_WSI(m_vkd.acquireNextImageKHR(*m_device, *m_swapchain, foreverNs, currentAcquireSemaphore, VK_NULL_HANDLE,
-                                           &imageIndex));
+    VK_CHECK_WSI(m_vkd.acquireNextImageKHR(*m_device, *m_swapchain, kAcquireImageTimeout, currentAcquireSemaphore,
+                                           VK_NULL_HANDLE, &imageIndex));
 
     // Create command buffer
     {
@@ -873,6 +936,9 @@ void IncrementalPresentTestInstance::render(void)
         VK_CHECK_WSI(m_vkd.queuePresentKHR(m_queue, &presentInfo));
         VK_CHECK_WSI(result);
     }
+
+    // VUID-vkAcquireNextImageKHR-semaphore-01779
+    VK_CHECK(m_vkd.queueWaitIdle(m_queue));
 
     {
         m_freeAcquireSemaphore          = m_acquireSemaphores[imageIndex];
@@ -1020,7 +1086,8 @@ void createIncrementalPresentTests(tcu::TestCaseGroup *testGroup, vk::wsi::Type 
     } presentModes[] = {{vk::VK_PRESENT_MODE_IMMEDIATE_KHR, "immediate"},
                         {vk::VK_PRESENT_MODE_MAILBOX_KHR, "mailbox"},
                         {vk::VK_PRESENT_MODE_FIFO_KHR, "fifo"},
-                        {vk::VK_PRESENT_MODE_FIFO_RELAXED_KHR, "fifo_relaxed"}};
+                        {vk::VK_PRESENT_MODE_FIFO_RELAXED_KHR, "fifo_relaxed"},
+                        {vk::VK_PRESENT_MODE_FIFO_LATEST_READY_KHR, "fifo_latest_ready"}};
     const struct
     {
         vk::VkSurfaceTransformFlagsKHR transform;

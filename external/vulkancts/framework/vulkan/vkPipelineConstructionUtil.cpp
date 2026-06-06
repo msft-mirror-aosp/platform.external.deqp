@@ -518,9 +518,21 @@ RenderPassWrapper::SubpassDependency::SubpassDependency(const VkSubpassDependenc
 }
 #endif // CTS_USES_VULKANSC
 
-RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructionType, const DeviceInterface &vk,
-                                     VkDevice device, const VkRenderPassCreateInfo *pCreateInfo)
-    : m_isDynamicRendering(vk::isConstructionTypeShaderObject(pipelineConstructionType))
+#ifndef CTS_USES_VULKANSC
+RenderPassWrapper::RenderPassWrapper(const DeviceInterface &vk, VkDevice device,
+                                     const VkRenderPassCreateInfo *pCreateInfo,
+                                     const VkAttachmentFeedbackLoopInfoEXT *attachmentFeedbackLoopInfo)
+    : RenderPassWrapper(vk, device, pCreateInfo, true)
+{
+    m_attachmentFeedbackLoopInfo = *attachmentFeedbackLoopInfo;
+}
+#endif
+
+RenderPassWrapper::RenderPassWrapper(const DeviceInterface &vk, VkDevice device,
+                                     const VkRenderPassCreateInfo *pCreateInfo, bool dynamicRendering)
+    : m_isDynamicRendering(dynamicRendering)
+    , m_renderPassPtr()
+    , m_renderPass(VK_NULL_HANDLE)
 #ifndef CTS_USES_VULKANSC
     , m_renderingInfo()
     , m_secondaryCommandBuffers(false)
@@ -528,7 +540,8 @@ RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructi
 {
     if (!m_isDynamicRendering)
     {
-        m_renderPass = vk::createRenderPass(vk, device, pCreateInfo);
+        m_renderPassPtr = vk::createRenderPass(vk, device, pCreateInfo);
+        m_renderPass    = m_renderPassPtr.get();
     }
     else
     {
@@ -656,6 +669,12 @@ RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructi
 }
 
 RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructionType, const DeviceInterface &vk,
+                                     VkDevice device, const VkRenderPassCreateInfo *pCreateInfo)
+    : RenderPassWrapper(vk, device, pCreateInfo, isConstructionTypeShaderObject(pipelineConstructionType))
+{
+}
+
+RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructionType, const DeviceInterface &vk,
                                      VkDevice device, const VkRenderPassCreateInfo2 *pCreateInfo)
     : RenderPassWrapper(vk, device, pCreateInfo, isConstructionTypeShaderObject(pipelineConstructionType))
 {
@@ -664,6 +683,8 @@ RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructi
 RenderPassWrapper::RenderPassWrapper(const DeviceInterface &vk, VkDevice device,
                                      const VkRenderPassCreateInfo2 *pCreateInfo, bool dynamicRendering)
     : m_isDynamicRendering(dynamicRendering)
+    , m_renderPassPtr()
+    , m_renderPass(VK_NULL_HANDLE)
 #ifndef CTS_USES_VULKANSC
     , m_renderingInfo()
     , m_secondaryCommandBuffers(false)
@@ -672,7 +693,8 @@ RenderPassWrapper::RenderPassWrapper(const DeviceInterface &vk, VkDevice device,
 
     if (!m_isDynamicRendering)
     {
-        m_renderPass = vk::createRenderPass2(vk, device, pCreateInfo);
+        m_renderPassPtr = vk::createRenderPass2(vk, device, pCreateInfo);
+        m_renderPass    = m_renderPassPtr.get();
     }
     else
     {
@@ -814,6 +836,8 @@ RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructi
                                      const VkImageLayout subpassLayoutDepthStencil,
                                      const VkAllocationCallbacks *const allocationCallbacks)
     : m_isDynamicRendering(isConstructionTypeShaderObject(pipelineConstructionType))
+    , m_renderPassPtr()
+    , m_renderPass(VK_NULL_HANDLE)
 #ifndef CTS_USES_VULKANSC
     , m_renderingInfo()
 #endif
@@ -821,9 +845,10 @@ RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructi
 
     if (!m_isDynamicRendering)
     {
-        m_renderPass = vk::makeRenderPass(vk, device, colorFormat, depthStencilFormat, loadOperation, finalLayoutColor,
-                                          finalLayoutDepthStencil, subpassLayoutColor, subpassLayoutDepthStencil,
-                                          allocationCallbacks);
+        m_renderPassPtr = vk::makeRenderPass(vk, device, colorFormat, depthStencilFormat, loadOperation,
+                                             finalLayoutColor, finalLayoutDepthStencil, subpassLayoutColor,
+                                             subpassLayoutDepthStencil, allocationCallbacks);
+        m_renderPass    = m_renderPassPtr.get();
     }
     else
     {
@@ -911,9 +936,11 @@ RenderPassWrapper::RenderPassWrapper(PipelineConstructionType pipelineConstructi
 
 RenderPassWrapper::RenderPassWrapper(RenderPassWrapper &&rhs) noexcept
     : m_isDynamicRendering(rhs.m_isDynamicRendering)
+    , m_renderPassPtr(rhs.m_renderPassPtr)
     , m_renderPass(rhs.m_renderPass)
     , m_framebuffer(rhs.m_framebuffer)
 #ifndef CTS_USES_VULKANSC
+    , m_attachmentFeedbackLoopInfo(rhs.m_attachmentFeedbackLoopInfo)
     , m_subpasses(std::move(rhs.m_subpasses))
     , m_dependencies(std::move(rhs.m_dependencies))
     , m_attachments(std::move(rhs.m_attachments))
@@ -933,29 +960,75 @@ RenderPassWrapper::RenderPassWrapper(RenderPassWrapper &&rhs) noexcept
 RenderPassWrapper &RenderPassWrapper::operator=(RenderPassWrapper &&rhs) noexcept
 {
     m_isDynamicRendering = rhs.m_isDynamicRendering;
+    m_renderPassPtr      = rhs.m_renderPassPtr;
     m_renderPass         = rhs.m_renderPass;
     m_framebuffer        = rhs.m_framebuffer;
 #ifndef CTS_USES_VULKANSC
-    m_subpasses               = std::move(rhs.m_subpasses);
-    m_dependencies            = std::move(rhs.m_dependencies);
-    m_attachments             = std::move(rhs.m_attachments);
-    m_images                  = std::move(rhs.m_images);
-    m_imageViews              = std::move(rhs.m_imageViews);
-    m_clearValues             = std::move(rhs.m_clearValues);
-    m_layouts                 = std::move(rhs.m_layouts);
-    m_activeSubpass           = rhs.m_activeSubpass;
-    m_renderingInfo           = rhs.m_renderingInfo;
-    m_layers                  = rhs.m_layers;
-    m_viewMasks               = std::move(rhs.m_viewMasks);
-    m_secondaryCommandBuffers = rhs.m_secondaryCommandBuffers;
+    m_attachmentFeedbackLoopInfo = rhs.m_attachmentFeedbackLoopInfo;
+    m_subpasses                  = std::move(rhs.m_subpasses);
+    m_dependencies               = std::move(rhs.m_dependencies);
+    m_attachments                = std::move(rhs.m_attachments);
+    m_images                     = std::move(rhs.m_images);
+    m_imageViews                 = std::move(rhs.m_imageViews);
+    m_clearValues                = std::move(rhs.m_clearValues);
+    m_layouts                    = std::move(rhs.m_layouts);
+    m_activeSubpass              = rhs.m_activeSubpass;
+    m_renderingInfo              = rhs.m_renderingInfo;
+    m_layers                     = rhs.m_layers;
+    m_viewMasks                  = std::move(rhs.m_viewMasks);
+    m_secondaryCommandBuffers    = rhs.m_secondaryCommandBuffers;
 #endif
     return *this;
 }
 
+RenderPassWrapper RenderPassWrapper::clone() const
+{
+    RenderPassWrapper cloned;
+
+    cloned.m_isDynamicRendering = m_isDynamicRendering;
+    cloned.m_renderPass         = m_renderPass;
+    // Note m_renderPassPtr is kept empty in the clone. This object will retain ownership.
+    // Note the new wrapper is created without a framebuffer.
+#ifndef CTS_USES_VULKANSC
+    cloned.m_subpasses    = m_subpasses;
+    cloned.m_dependencies = m_dependencies;
+    cloned.m_attachments  = m_attachments;
+    // Images and views are not copied. They would belong to a new framebuffer.
+    // Similar for clear values, since the cloned render pass has not been started yet.
+    cloned.m_layouts                 = m_layouts;
+    cloned.m_activeSubpass           = 0u;                    // The cloned render pass has not started yet.
+    cloned.m_renderingInfo           = initVulkanStructure(); // The cloned render pass has not started yet.
+    cloned.m_layers                  = m_layers;
+    cloned.m_viewMasks               = m_viewMasks;
+    cloned.m_secondaryCommandBuffers = false; // The cloned render pass has not started yet.
+
+    // Reset image view handles.
+    for (auto &subpass : m_subpasses)
+    {
+        for (auto &colorAttachment : subpass.m_colorAttachments)
+        {
+            colorAttachment.attachmentInfo.imageView        = VK_NULL_HANDLE;
+            colorAttachment.attachmentInfo.resolveImageView = VK_NULL_HANDLE;
+        }
+        for (auto &resolveAttachment : subpass.m_resolveAttachments)
+        {
+            resolveAttachment.attachmentInfo.imageView        = VK_NULL_HANDLE;
+            resolveAttachment.attachmentInfo.resolveImageView = VK_NULL_HANDLE;
+        }
+        subpass.m_depthStencilAttachment.attachmentInfo.imageView        = VK_NULL_HANDLE;
+        subpass.m_depthStencilAttachment.attachmentInfo.resolveImageView = VK_NULL_HANDLE;
+    }
+#endif // CTS_USES_VULKANSC
+
+    return cloned;
+}
+
 #ifndef CTS_USES_VULKANSC
 
-void RenderPassWrapper::clearAttachments(const DeviceInterface &vk, const VkCommandBuffer commandBuffer) const
+bool RenderPassWrapper::clearAttachments(const DeviceInterface &vk, const VkCommandBuffer commandBuffer) const
 {
+    bool didClear = false;
+
     for (uint32_t i = 0; i < (uint32_t)m_attachments.size() && i < (uint32_t)m_clearValues.size(); ++i)
     {
         const auto tcuFormat  = vk::mapVkFormat(m_attachments[i].format);
@@ -990,7 +1063,10 @@ void RenderPassWrapper::clearAttachments(const DeviceInterface &vk, const VkComm
 
         vk.cmdBeginRendering(commandBuffer, &renderingInfo);
         vk.cmdEndRendering(commandBuffer);
+        didClear = true;
     }
+
+    return didClear;
 }
 
 void RenderPassWrapper::updateLayout(VkImage updatedImage, VkImageLayout newLayout) const
@@ -1040,6 +1116,23 @@ void recordImageBarrier(const DeviceInterface &vk, const VkCommandBuffer command
     }
 }
 
+bool isDepthStencilAttachmentLayout(VkImageLayout layout)
+{
+    switch (layout)
+    {
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+    case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL:
+    case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL:
+    case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:
+    case VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL:
+        return true;
+    default:
+        break;
+    }
+
+    return false;
+}
+
 } // anonymous namespace
 
 void RenderPassWrapper::transitionLayouts(const DeviceInterface &vk, const VkCommandBuffer commandBuffer,
@@ -1082,12 +1175,21 @@ void RenderPassWrapper::transitionLayouts(const DeviceInterface &vk, const VkCom
                     const auto subresourceRange = makeImageSubresourceRange(
                         vk::VK_IMAGE_ASPECT_COLOR_BIT, 0u, VK_REMAINING_MIP_LEVELS, 0u, VK_REMAINING_ARRAY_LAYERS);
 
-                    const VkPipelineStageFlags2 srcStageMask =
-                        (vk::VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | externalStageFlags);
-                    const VkAccessFlags2 srcAccessMask       = externalAccessFlags;
+                    VkPipelineStageFlags2 srcStageMask = (vk::VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | externalStageFlags);
+                    VkAccessFlags2 srcAccessMask       = externalAccessFlags;
+                    const VkImageLayout newLayout      = subpass.m_colorAttachments[j].attachmentInfo.imageLayout;
+
+                    if (m_layouts[i] == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && m_layouts[i] != newLayout)
+                    {
+                        // It may have been used as a color attachment already, so we need to synchronize writes before
+                        // transitioning the layout.
+                        srcStageMask |= vk::VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+                        srcAccessMask |= vk::VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                    }
+
                     const VkPipelineStageFlags2 dstStageMask = vk::VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-                    const VkAccessFlags2 dstAccessMask       = vk::VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-                    const VkImageLayout newLayout            = subpass.m_colorAttachments[j].attachmentInfo.imageLayout;
+                    const VkAccessFlags2 dstAccessMask =
+                        (vk::VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | vk::VK_ACCESS_COLOR_ATTACHMENT_READ_BIT);
 
                     recordImageBarrier(vk, commandBuffer, sync2, srcStageMask, srcAccessMask, dstStageMask,
                                        dstAccessMask, m_layouts[i], newLayout, m_images[i], subresourceRange);
@@ -1110,13 +1212,22 @@ void RenderPassWrapper::transitionLayouts(const DeviceInterface &vk, const VkCom
                 const auto subresourceRange =
                     makeImageSubresourceRange(aspect, 0u, VK_REMAINING_MIP_LEVELS, 0u, VK_REMAINING_ARRAY_LAYERS);
 
-                const VkPipelineStageFlags2 srcStageMask = (vk::VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | externalStageFlags);
-                const VkAccessFlags2 srcAccessMask       = externalAccessFlags;
+                VkPipelineStageFlags2 srcStageMask = (vk::VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT | externalStageFlags);
+                VkAccessFlags2 srcAccessMask       = externalAccessFlags;
+                const VkImageLayout newLayout      = subpass.m_depthStencilAttachment.attachmentInfo.imageLayout;
+
+                if (isDepthStencilAttachmentLayout(m_layouts[i]) && m_layouts[i] != newLayout)
+                {
+                    // It may have been used as a depth/stencil attachment already, so we need to synchronize writes.
+                    srcStageMask |= (vk::VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                     vk::VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+                    srcAccessMask |= vk::VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                }
+
                 const VkPipelineStageFlags2 dstStageMask =
                     (vk::VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | vk::VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
                 const VkAccessFlags2 dstAccessMask = (vk::VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                                                       vk::VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-                const VkImageLayout newLayout      = subpass.m_depthStencilAttachment.attachmentInfo.imageLayout;
 
                 recordImageBarrier(vk, commandBuffer, sync2, srcStageMask, srcAccessMask, dstStageMask, dstAccessMask,
                                    m_layouts[i], newLayout, m_images[i], subresourceRange);
@@ -1270,7 +1381,7 @@ void RenderPassWrapper::begin(const DeviceInterface &vk, const VkCommandBuffer c
 {
     if (!m_isDynamicRendering)
     {
-        beginRenderPass(vk, commandBuffer, *m_renderPass, *m_framebuffer, renderArea, clearValueCount, clearValues,
+        beginRenderPass(vk, commandBuffer, m_renderPass, *m_framebuffer, renderArea, clearValueCount, clearValues,
                         contents, pNext);
     }
     else
@@ -1295,7 +1406,21 @@ void RenderPassWrapper::begin(const DeviceInterface &vk, const VkCommandBuffer c
         m_renderingInfo.layerCount = m_layers;
         m_renderingInfo.viewMask   = 0x0;
 
-        clearAttachments(vk, commandBuffer);
+        if (clearAttachments(vk, commandBuffer))
+        {
+            // Make sure clears take place before loads at beginRendering time.
+            const auto srcAccess =
+                (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+            const auto dstAccess = (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+            const auto srcStages =
+                (VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+            const auto dstStages        = srcStages;
+            const auto clearLoadBarrier = makeMemoryBarrier(srcAccess, dstAccess);
+
+            vk.cmdPipelineBarrier(commandBuffer, srcStages, dstStages, 0u, 1u, &clearLoadBarrier, 0u, nullptr, 0u,
+                                  nullptr);
+        }
 
         beginRendering(vk, commandBuffer);
 #endif
@@ -1413,31 +1538,72 @@ void RenderPassWrapper::end(const DeviceInterface &vk, const VkCommandBuffer com
     }
 }
 
+#ifndef CTS_USES_VULKANSC
+VkRenderingAttachmentFlagsKHR attDescriptionFlags2RenderingAttFlags(VkAttachmentDescriptionFlags flags)
+{
+    VkRenderingAttachmentFlagsKHR resultFlags = 0u;
+
+    if (flags & VK_ATTACHMENT_DESCRIPTION_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR)
+        resultFlags |= VK_RENDERING_ATTACHMENT_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR;
+
+    if (flags & VK_ATTACHMENT_DESCRIPTION_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR)
+        resultFlags |= VK_RENDERING_ATTACHMENT_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR;
+
+    return resultFlags;
+}
+#endif // CTS_USES_VULKANSC
+
 void RenderPassWrapper::beginRendering(const DeviceInterface &vk, const VkCommandBuffer commandBuffer) const
 {
     DE_UNREF(vk);
     DE_UNREF(commandBuffer);
+
 #ifndef CTS_USES_VULKANSC
     const auto &subpass = m_subpasses[m_activeSubpass];
-    std::vector<vk::VkRenderingAttachmentInfo> colorAttachments;
-    for (uint32_t i = 0; i < (uint32_t)subpass.m_colorAttachments.size(); ++i)
+
+    std::vector<vk::VkRenderingAttachmentInfo> colorAttachments(subpass.m_colorAttachments.size());
+    std::vector<vk::VkRenderingAttachmentFlagsInfoKHR> colorAttachmentsFlags(colorAttachments.size());
+
+    for (uint32_t i = 0; i < colorAttachments.size(); ++i)
     {
-        colorAttachments.emplace_back();
-        auto &colorAttachment = colorAttachments.back();
-        colorAttachment       = vk::initVulkanStructure();
+        auto &colorAttachment      = colorAttachments.at(i);
+        auto &colorAttachmentFlags = colorAttachmentsFlags.at(i);
+
+        colorAttachment      = vk::initVulkanStructure();
+        colorAttachmentFlags = vk::initVulkanStructure();
+
         if (subpass.m_colorAttachments[i].index == VK_ATTACHMENT_UNUSED)
             continue;
-        colorAttachment        = subpass.m_colorAttachments[i].attachmentInfo;
+
+        colorAttachment = subpass.m_colorAttachments[i].attachmentInfo;
+        if (m_attachmentFeedbackLoopInfo.sType == VK_STRUCTURE_TYPE_ATTACHMENT_FEEDBACK_LOOP_INFO_EXT)
+            colorAttachment.pNext = &m_attachmentFeedbackLoopInfo;
         colorAttachment.loadOp = vk::VK_ATTACHMENT_LOAD_OP_LOAD;
+
         if (!subpass.m_resolveAttachments.empty() && subpass.m_resolveAttachments[i].index != VK_ATTACHMENT_UNUSED)
         {
             if (isUintFormat(subpass.m_resolveAttachments[i].format) ||
                 isIntFormat(subpass.m_resolveAttachments[i].format))
+            {
                 colorAttachment.resolveMode = vk::VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+            }
             else
+            {
                 colorAttachment.resolveMode = vk::VK_RESOLVE_MODE_AVERAGE_BIT;
+            }
             colorAttachment.resolveImageView   = subpass.m_resolveAttachments[i].attachmentInfo.imageView;
             colorAttachment.resolveImageLayout = subpass.m_resolveAttachments[i].attachmentInfo.imageLayout;
+
+            // Translate resolve attachment description flags to rendering attachment flags.
+            const auto &attFlags         = m_attachments[subpass.m_resolveAttachments[i].index].flags;
+            const auto renderingAttFlags = attDescriptionFlags2RenderingAttFlags(attFlags);
+
+            if (renderingAttFlags)
+            {
+                colorAttachmentFlags.flags   = renderingAttFlags;
+                const auto addAttachmentInfo = makeStructChainAdder(&colorAttachment);
+                addAttachmentInfo(&colorAttachmentFlags);
+            }
         }
     }
 
@@ -1613,7 +1779,7 @@ void RenderPassWrapper::createFramebuffer(const DeviceInterface &vk, const VkDev
     {
         VkFramebufferCreateInfo createInfo = initVulkanStructure();
         createInfo.flags                   = (VkFramebufferCreateFlags)0u;
-        createInfo.renderPass              = *m_renderPass;
+        createInfo.renderPass              = m_renderPass;
         createInfo.attachmentCount         = (colorAttachment != VK_NULL_HANDLE) ? 1u : 0u;
         createInfo.pAttachments            = &colorAttachment;
         createInfo.width                   = width;
@@ -1634,6 +1800,7 @@ void RenderPassWrapper::createFramebuffer(const DeviceInterface &vk, const VkDev
                 subpass.m_colorAttachments[0].attachmentInfo.imageView = colorAttachment;
             }
         }
+        m_layers = layers;
 #endif
     }
 }
@@ -1648,7 +1815,7 @@ void RenderPassWrapper::createFramebuffer(const DeviceInterface &vk, const VkDev
     {
         VkFramebufferCreateInfo createInfo = initVulkanStructure();
         createInfo.flags                   = (VkFramebufferCreateFlags)0u;
-        createInfo.renderPass              = *m_renderPass;
+        createInfo.renderPass              = m_renderPass;
         createInfo.attachmentCount         = attachmentCount;
         createInfo.pAttachments            = attachmentsArray;
         createInfo.width                   = width;
@@ -1685,6 +1852,7 @@ void RenderPassWrapper::createFramebuffer(const DeviceInterface &vk, const VkDev
                         attachmentsArray[subpass.m_resolveAttachments[i].index];
             }
         }
+        m_layers = layers;
 #endif
     }
 }
@@ -1822,6 +1990,7 @@ struct GraphicsPipelineWrapper::InternalData
     const VkPipelineDynamicStateCreateInfo *pDynamicState;
     PipelineRepresentativeFragmentTestCreateInfoWrapper pRepresentativeFragmentTestState;
     PipelineRobustnessCreateInfoWrapper pPipelineRobustnessState;
+    PipelineCustomResolveCreateInfoWrapper pPipelineCustomResolve;
 
     TessellationDomainOriginStatePtr pTessellationDomainOrigin;
     bool useViewportState;
@@ -1835,7 +2004,9 @@ struct GraphicsPipelineWrapper::InternalData
 
 #ifndef CTS_USES_VULKANSC
     VkGraphicsPipelineLibraryCreateInfoEXT pipelinePartLibraryCreateInfo[4];
+    VkPipeline pipelineParts[4];
     VkPipelineLibraryCreateInfoKHR finalPipelineLibraryCreateInfo;
+    VkGraphicsPipelineCreateInfo finalPipelineCreateInfo;
     VkPipelineCreateFlags2CreateInfoKHR pipelinePartFlags2CreateInfo[4];
     VkPipelineCreateFlags2CreateInfoKHR finalPipelineFlags2CreateInfo;
 #endif
@@ -3064,12 +3235,13 @@ GraphicsPipelineWrapper &GraphicsPipelineWrapper::setupFragmentShaderState(
     const ShaderWrapper fragmentShader, const VkPipelineDepthStencilStateCreateInfo *depthStencilState,
     const VkPipelineMultisampleStateCreateInfo *multisampleState, const VkSpecializationInfo *specializationInfo,
     const VkPipelineCache partPipelineCache, PipelineCreationFeedbackCreateInfoWrapper partCreationFeedback,
-    RenderingInputAttachmentIndexInfoWrapper renderingInputAttachmentIndexInfo)
+    RenderingInputAttachmentIndexInfoWrapper renderingInputAttachmentIndexInfo,
+    PipelineCustomResolveCreateInfoWrapper customResolve)
 {
     return setupFragmentShaderState2(layout, renderPass, subpass, fragmentShader,
                                      PipelineShaderStageModuleIdentifierCreateInfoWrapper(), depthStencilState,
                                      multisampleState, specializationInfo, partPipelineCache, partCreationFeedback,
-                                     renderingInputAttachmentIndexInfo);
+                                     renderingInputAttachmentIndexInfo, PipelineBinaryInfoWrapper(), customResolve);
 }
 
 GraphicsPipelineWrapper &GraphicsPipelineWrapper::setupFragmentShaderState2(
@@ -3078,7 +3250,8 @@ GraphicsPipelineWrapper &GraphicsPipelineWrapper::setupFragmentShaderState2(
     const VkPipelineDepthStencilStateCreateInfo *depthStencilState,
     const VkPipelineMultisampleStateCreateInfo *multisampleState, const VkSpecializationInfo *specializationInfo,
     const VkPipelineCache partPipelineCache, PipelineCreationFeedbackCreateInfoWrapper partCreationFeedback,
-    RenderingInputAttachmentIndexInfoWrapper renderingInputAttachmentIndexInfo, PipelineBinaryInfoWrapper partBinaries)
+    RenderingInputAttachmentIndexInfoWrapper renderingInputAttachmentIndexInfo, PipelineBinaryInfoWrapper partBinaries,
+    PipelineCustomResolveCreateInfoWrapper customResolve)
 {
     // make sure pipeline was not already build
     DE_ASSERT(m_pipelineFinal.get() == VK_NULL_HANDLE);
@@ -3098,6 +3271,15 @@ GraphicsPipelineWrapper &GraphicsPipelineWrapper::setupFragmentShaderState2(
 
     m_internalData->setupState |= PSS_FRAGMENT_SHADER;
     m_internalData->pRenderingInputAttachmentIndex.ptr = renderingInputAttachmentIndexInfo.ptr;
+
+    // Custom resolve information is used for both the fragment shader state and the fragment output state. However, the
+    // specification explains that the information for both parts can be different and it has slightly different
+    // semantics. For this reason, we allow passing custom resolve info in both calls separately.
+    //
+    // Custom resolve information passed for the fragment shader state will be used for the fragment shader library. If
+    // a non-null custom resolve pointer is *not* passed to the fragment output state, the information set here will
+    // also be used for the fragment output library, or the monolithic pipeline creation.
+    m_internalData->pPipelineCustomResolve.ptr = customResolve.ptr;
 
     const auto pDepthStencilState =
         depthStencilState ? depthStencilState :
@@ -3168,6 +3350,7 @@ GraphicsPipelineWrapper &GraphicsPipelineWrapper::setupFragmentShaderState2(
         addToChain(&firstStructInChain, m_internalData->pRepresentativeFragmentTestState.ptr);
         addToChain(&firstStructInChain, partBinaries.ptr);
         addToChain(&firstStructInChain, m_internalData->pPipelineRobustnessState.ptr);
+        addToChain(&firstStructInChain, m_internalData->pPipelineCustomResolve.ptr);
 
         auto &dynamicStates    = m_internalData->pipelinePartDynamicStates[2];
         auto &dynamicStateInfo = m_internalData->pipelinePartDynamicStateCreateInfo[2];
@@ -3220,7 +3403,8 @@ GraphicsPipelineWrapper &GraphicsPipelineWrapper::setupFragmentOutputState(
     const VkRenderPass renderPass, const uint32_t subpass, const VkPipelineColorBlendStateCreateInfo *colorBlendState,
     const VkPipelineMultisampleStateCreateInfo *multisampleState, const VkPipelineCache partPipelineCache,
     PipelineCreationFeedbackCreateInfoWrapper partCreationFeedback,
-    RenderingAttachmentLocationInfoWrapper renderingAttachmentLocationInfo, PipelineBinaryInfoWrapper partBinaries)
+    RenderingAttachmentLocationInfoWrapper renderingAttachmentLocationInfo, PipelineBinaryInfoWrapper partBinaries,
+    PipelineCustomResolveCreateInfoWrapper customResolve)
 {
     // make sure pipeline was not already build
     DE_ASSERT(m_pipelineFinal.get() == VK_NULL_HANDLE);
@@ -3230,6 +3414,11 @@ GraphicsPipelineWrapper &GraphicsPipelineWrapper::setupFragmentOutputState(
                                  (PSS_VERTEX_INPUT_INTERFACE | PSS_PRE_RASTERIZATION_SHADERS | PSS_FRAGMENT_SHADER)));
     m_internalData->setupState |= PSS_FRAGMENT_OUTPUT_INTERFACE;
     m_internalData->pRenderingAttachmentLocation.ptr = renderingAttachmentLocationInfo.ptr;
+
+    // If we provide a custom resolve pointer in this call, it overwrites the existing one and the new information will
+    // be used for fragment output library creation or monolithic pipeline creation.
+    if (customResolve.ptr)
+        m_internalData->pPipelineCustomResolve.ptr = customResolve.ptr;
 
     // Unreference variables that are not used in Vulkan SC. No need to put this in ifdef.
     DE_UNREF(renderPass);
@@ -3260,13 +3449,14 @@ GraphicsPipelineWrapper &GraphicsPipelineWrapper::setupFragmentOutputState(
         auto &libraryCreateInfo = m_internalData->pipelinePartLibraryCreateInfo[3];
         libraryCreateInfo =
             makeGraphicsPipelineLibraryCreateInfo(VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT);
-        void *firstStructInChain = m_internalData->pFragmentShadingRateState;
+        void *firstStructInChain = reinterpret_cast<void *>(&libraryCreateInfo);
+        addToChain(&firstStructInChain, m_internalData->pFragmentShadingRateState);
         addToChain(&firstStructInChain, m_internalData->pRenderingState.ptr);
-        addToChain(&firstStructInChain, &libraryCreateInfo);
         addToChain(&firstStructInChain, partCreationFeedback.ptr);
         addToChain(&firstStructInChain, partBinaries.ptr);
         addToChain(&firstStructInChain, m_internalData->pRenderingAttachmentLocation.ptr);
         addToChain(&firstStructInChain, m_internalData->pPipelineRobustnessState.ptr);
+        addToChain(&firstStructInChain, m_internalData->pPipelineCustomResolve.ptr);
 
         auto &dynamicStates    = m_internalData->pipelinePartDynamicStates[3];
         auto &dynamicStateInfo = m_internalData->pipelinePartDynamicStateCreateInfo[3];
@@ -3434,6 +3624,10 @@ vk::VkShaderCreateInfoEXT GraphicsPipelineWrapper::makeShaderCreateInfo(VkShader
         shaderCreateInfo.pPushConstantRanges    = other.getPipelineLayout()->getPushConstantRanges();
     }
     shaderCreateInfo.pSpecializationInfo = shader.getSpecializationInfo();
+
+    if (stage == VK_SHADER_STAGE_FRAGMENT_BIT && m_internalData->pPipelineCustomResolve.ptr)
+        shaderCreateInfo.pNext = m_internalData->pPipelineCustomResolve.ptr;
+
     return shaderCreateInfo;
 }
 
@@ -3939,13 +4133,13 @@ void GraphicsPipelineWrapper::buildPipeline(const VkPipelineCache pipelineCache,
             state->rasterizationSamples = pointerToCreateInfo->pMultisampleState->rasterizationSamples;
             uint32_t count =
                 (pointerToCreateInfo->pMultisampleState->rasterizationSamples > vk::VK_SAMPLE_COUNT_32_BIT) ? 2 : 1;
+            uint32_t allMask = 0xffffffff; // If pSampleMask is NULL, it is treated as if the mask has all bits set to 1
             state->sampleMasks.resize(count, 0);
             for (uint32_t i = 0; i < count; ++i)
                 if (pointerToCreateInfo->pMultisampleState->pSampleMask)
                     state->sampleMasks[i] = pointerToCreateInfo->pMultisampleState->pSampleMask[i];
                 else
-                    state->sampleMasks[i] =
-                        0xFF; // If pSampleMask is NULL, it is treated as if the mask has all bits set to 1
+                    state->sampleMasks[i] = allMask;
         }
         const auto representativeFragment =
             findStructure<VkPipelineRepresentativeFragmentTestStateCreateInfoNV>(pointerToCreateInfo->pNext);
@@ -4000,26 +4194,21 @@ void GraphicsPipelineWrapper::buildPipeline(const VkPipelineCache pipelineCache,
     else
     {
 #ifndef CTS_USES_VULKANSC
-        VkGraphicsPipelineCreateInfo linkedCreateInfo = initVulkanStructure();
-        std::vector<VkPipeline> rawPipelines;
-        VkPipelineLibraryCreateInfoKHR linkingInfo{
-            VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR, // VkStructureType sType;
-            creationFeedback.ptr,                               // const void* pNext;
-            0u,                                                 // uint32_t libraryCount;
-            nullptr,                                            // const VkPipeline* pLibraries;
-        };
-
         if (isConstructionTypeLibrary(m_internalData->pipelineConstructionType))
         {
+            m_internalData->finalPipelineCreateInfo        = initVulkanStructure();
+            m_internalData->finalPipelineLibraryCreateInfo = initVulkanStructure(creationFeedback.ptr);
+
             for (const auto &pipelinePtr : m_pipelineParts)
             {
                 const auto &pipeline = pipelinePtr.get();
                 if (pipeline != VK_NULL_HANDLE)
-                    rawPipelines.push_back(pipeline);
+                    m_internalData->pipelineParts[m_internalData->finalPipelineLibraryCreateInfo.libraryCount++] =
+                        pipeline;
             }
 
-            linkingInfo.libraryCount = static_cast<uint32_t>(rawPipelines.size());
-            linkingInfo.pLibraries   = de::dataOrNull(rawPipelines);
+            m_internalData->finalPipelineLibraryCreateInfo.pLibraries =
+                (m_internalData->finalPipelineLibraryCreateInfo.libraryCount) ? m_internalData->pipelineParts : nullptr;
 
             // If a test hits the following assert, it's likely missing a call
             // to the setMonolithicPipelineLayout() method. Related VUs:
@@ -4029,17 +4218,19 @@ void GraphicsPipelineWrapper::buildPipeline(const VkPipelineCache pipelineCache,
             //   * VUID-VkGraphicsPipelineCreateInfo-flags-06729
             //   * VUID-VkGraphicsPipelineCreateInfo-flags-06730
             DE_ASSERT(m_internalData->monolithicPipelineCreateInfo.layout != VK_NULL_HANDLE);
-            linkedCreateInfo.layout = m_internalData->monolithicPipelineCreateInfo.layout;
-            linkedCreateInfo.flags  = m_internalData->pipelineFlags;
-            linkedCreateInfo.pNext  = &linkingInfo;
+            m_internalData->finalPipelineCreateInfo.layout = m_internalData->monolithicPipelineCreateInfo.layout;
+            m_internalData->finalPipelineCreateInfo.flags  = m_internalData->pipelineFlags;
+            m_internalData->finalPipelineCreateInfo.pNext  = &m_internalData->finalPipelineLibraryCreateInfo;
 
-            pointerToCreateInfo = &linkedCreateInfo;
+            pointerToCreateInfo      = &m_internalData->finalPipelineCreateInfo;
+            void *firstStructInChain = static_cast<void *>(pointerToCreateInfo);
+            addToChain(&firstStructInChain, pNext);
 
             if (m_internalData->pipelineConstructionType == PIPELINE_CONSTRUCTION_TYPE_LINK_TIME_OPTIMIZED_LIBRARY)
-                linkedCreateInfo.flags |= VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT;
+                pointerToCreateInfo->flags |= VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT;
 
             if (m_internalData->failOnCompileWhenLinking)
-                linkedCreateInfo.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+                pointerToCreateInfo->flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
         }
         else
         {
@@ -4052,6 +4243,7 @@ void GraphicsPipelineWrapper::buildPipeline(const VkPipelineCache pipelineCache,
             addToChain(&firstStructInChain, m_internalData->pRenderingInputAttachmentIndex.ptr);
             addToChain(&firstStructInChain, m_internalData->pRenderingAttachmentLocation.ptr);
             addToChain(&firstStructInChain, m_internalData->pPipelineRobustnessState.ptr);
+            addToChain(&firstStructInChain, m_internalData->pPipelineCustomResolve.ptr);
             addToChain(&firstStructInChain, pNext);
         }
 
@@ -4152,7 +4344,8 @@ void GraphicsPipelineWrapper::setShaderObjectDynamicStates(vk::VkCommandBuffer c
                 vk.cmdSetScissorWithCount(cmdBuffer, (uint32_t)state->scissors.size(), state->scissors.data());
             break;
         case vk::VK_DYNAMIC_STATE_LINE_WIDTH:
-            if (polygonModeLine || topologyLine)
+            // Mesh shaders can produce line topology so ensure lineWidth is set
+            if (polygonModeLine || topologyLine || meshOrTask)
                 vk.cmdSetLineWidth(cmdBuffer, state->lineWidth);
             break;
         case vk::VK_DYNAMIC_STATE_DEPTH_BIAS:
@@ -4604,7 +4797,12 @@ vk::VkPipeline GraphicsPipelineWrapper::getPartialPipeline(uint32_t part) const
 const VkGraphicsPipelineCreateInfo &GraphicsPipelineWrapper::getPipelineCreateInfo(void) const
 {
     DE_ASSERT(m_internalData);
-    return m_internalData->monolithicPipelineCreateInfo;
+#ifndef CTS_USES_VULKANSC
+    if (isConstructionTypeLibrary(m_internalData->pipelineConstructionType))
+        return m_internalData->finalPipelineCreateInfo;
+    else
+#endif
+        return m_internalData->monolithicPipelineCreateInfo;
 }
 const VkGraphicsPipelineCreateInfo &GraphicsPipelineWrapper::getPartialPipelineCreateInfo(uint32_t part) const
 {

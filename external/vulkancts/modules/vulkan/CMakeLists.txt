@@ -18,6 +18,7 @@ add_subdirectory(draw)
 add_subdirectory(device_group)
 add_subdirectory(compute)
 add_subdirectory(image)
+add_subdirectory(image_processing)
 add_subdirectory(wsi)
 add_subdirectory(sparse_resources)
 add_subdirectory(tessellation)
@@ -52,6 +53,7 @@ add_subdirectory(sc)
 add_subdirectory(video)
 add_subdirectory(shader_object)
 add_subdirectory(device_generated_commands)
+add_subdirectory(cooperative_vector)
 
 include_directories(
 	api
@@ -70,6 +72,7 @@ include_directories(
 	device_group
 	compute
 	image
+        image_processing
 	wsi
 	sparse_resources
 	tessellation
@@ -101,6 +104,7 @@ include_directories(
 	mesh_shader
 	fragment_shading_barycentric
 	video
+	cooperative_vector
 	${DEQP_INL_DIR}
 	sc
 	video
@@ -124,6 +128,8 @@ set(DEQP_VK_SRCS
 	vktInfoTests.hpp
 	vktCustomInstancesDevices.cpp
 	vktCustomInstancesDevices.hpp
+	vktContextManager.cpp
+	vktContextManager.hpp
 	)
 
 set(DEQP_VK_LIBS
@@ -146,6 +152,7 @@ set(DEQP_VK_LIBS
 	deqp-vk-device-group
 	deqp-vk-compute
 	deqp-vk-image
+	deqp-vk-image-processing
 	deqp-vk-wsi
 	deqp-vk-sparse-resources
 	deqp-vk-tessellation
@@ -178,6 +185,7 @@ set(DEQP_VK_LIBS
 	deqp-vk-video
 	deqp-vk-shader-object
 	deqp-vk-dgc
+	deqp-vk-cooperative_vector
 	)
 
 set(DEQP_VKSC_LIBS
@@ -227,6 +235,7 @@ set(DEQP_VKSC_LIBS
 #x	deqp-vksc-postmortem
 	deqp-vksc-fragment-shading-rate
 	deqp-vksc-sc
+	deqp-vksc-cooperative_vector
 	)
 
 

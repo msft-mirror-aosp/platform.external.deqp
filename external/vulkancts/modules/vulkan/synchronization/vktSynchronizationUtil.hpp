@@ -317,6 +317,8 @@ struct ResourceDescription
     vk::VkSampleCountFlagBits imageSamples;
 };
 
+bool resourceSupportsComputeQueue(const ResourceDescription &resource);
+
 struct BufferResource
 {
     BufferResource(vk::VkBuffer handle_, vk::VkDeviceSize offset_, vk::VkDeviceSize size_)
@@ -384,12 +386,12 @@ vk::VkSemaphoreSubmitInfoKHR makeCommonSemaphoreSubmitInfo(vk::VkSemaphore semap
 vk::VkDependencyInfoKHR makeCommonDependencyInfo(const vk::VkMemoryBarrier2KHR *pMemoryBarrier             = nullptr,
                                                  const vk::VkBufferMemoryBarrier2KHR *pBufferMemoryBarrier = nullptr,
                                                  const vk::VkImageMemoryBarrier2KHR *pImageMemoryBarrier   = nullptr,
-                                                 bool eventDependency                                      = false);
+                                                 bool eventDependency = false, bool useAllStages = false);
 
 vk::VkDevice getSyncDevice(de::MovePtr<VideoDevice> &device, Context &context);
 const vk::DeviceInterface &getSyncDeviceInterface(de::MovePtr<VideoDevice> &device, Context &context);
-uint32_t getSyncQueueFamilyIndex(de::MovePtr<VideoDevice> &device, Context &context);
-vk::VkQueue getSyncQueue(de::MovePtr<VideoDevice> &device, Context &context);
+uint32_t getSyncQueueFamilyIndex(de::MovePtr<VideoDevice> &device, Context &context, bool computeQueue);
+vk::VkQueue getSyncQueue(de::MovePtr<VideoDevice> &device, Context &context, bool computeQueue);
 } // namespace synchronization
 } // namespace vkt
 

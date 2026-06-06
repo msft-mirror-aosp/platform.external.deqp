@@ -13,6 +13,7 @@ dEQP-VKSC.descriptor_indexing.combined_image_sampler_in_loop_with_lod
 dEQP-VKSC.descriptor_indexing.combined_image_sampler_in_loop_with_lod_lifetime
 dEQP-VKSC.descriptor_indexing.combined_image_sampler_lifetime
 dEQP-VKSC.descriptor_indexing.combined_image_sampler_minNonUniform
+dEQP-VKSC.descriptor_indexing.combined_image_sampler_no_runtime_array
 dEQP-VKSC.descriptor_indexing.combined_image_sampler_with_lod
 dEQP-VKSC.descriptor_indexing.combined_image_sampler_with_lod_lifetime
 dEQP-VKSC.descriptor_indexing.combined_image_sampler_with_lod_minNonUniform
@@ -20,6 +21,7 @@ dEQP-VKSC.descriptor_indexing.input_attachment
 dEQP-VKSC.descriptor_indexing.input_attachment_in_loop
 dEQP-VKSC.descriptor_indexing.input_attachment_in_loop_lifetime
 dEQP-VKSC.descriptor_indexing.input_attachment_lifetime
+dEQP-VKSC.descriptor_indexing.non_uniform_atomics
 dEQP-VKSC.descriptor_indexing.sampled_image
 dEQP-VKSC.descriptor_indexing.sampled_image_after_bind
 dEQP-VKSC.descriptor_indexing.sampled_image_after_bind_in_loop
@@ -65,6 +67,7 @@ dEQP-VKSC.descriptor_indexing.storage_buffer_in_loop
 dEQP-VKSC.descriptor_indexing.storage_buffer_in_loop_lifetime
 dEQP-VKSC.descriptor_indexing.storage_buffer_lifetime
 dEQP-VKSC.descriptor_indexing.storage_buffer_minNonUniform
+dEQP-VKSC.descriptor_indexing.storage_buffer_no_runtime_array
 dEQP-VKSC.descriptor_indexing.storage_image
 dEQP-VKSC.descriptor_indexing.storage_image_after_bind
 dEQP-VKSC.descriptor_indexing.storage_image_after_bind_in_loop
@@ -74,6 +77,7 @@ dEQP-VKSC.descriptor_indexing.storage_image_in_loop
 dEQP-VKSC.descriptor_indexing.storage_image_in_loop_lifetime
 dEQP-VKSC.descriptor_indexing.storage_image_lifetime
 dEQP-VKSC.descriptor_indexing.storage_image_minNonUniform
+dEQP-VKSC.descriptor_indexing.storage_image_no_runtime_array
 dEQP-VKSC.descriptor_indexing.storage_texel_buffer
 dEQP-VKSC.descriptor_indexing.storage_texel_buffer_after_bind
 dEQP-VKSC.descriptor_indexing.storage_texel_buffer_after_bind_in_loop
@@ -83,6 +87,7 @@ dEQP-VKSC.descriptor_indexing.storage_texel_buffer_in_loop
 dEQP-VKSC.descriptor_indexing.storage_texel_buffer_in_loop_lifetime
 dEQP-VKSC.descriptor_indexing.storage_texel_buffer_lifetime
 dEQP-VKSC.descriptor_indexing.storage_texel_buffer_minNonUniform
+dEQP-VKSC.descriptor_indexing.storage_texel_buffer_no_runtime_array
 dEQP-VKSC.descriptor_indexing.uniform_buffer
 dEQP-VKSC.descriptor_indexing.uniform_buffer_dynamic
 dEQP-VKSC.descriptor_indexing.uniform_buffer_dynamic_in_loop
@@ -92,6 +97,7 @@ dEQP-VKSC.descriptor_indexing.uniform_buffer_in_loop
 dEQP-VKSC.descriptor_indexing.uniform_buffer_in_loop_lifetime
 dEQP-VKSC.descriptor_indexing.uniform_buffer_lifetime
 dEQP-VKSC.descriptor_indexing.uniform_buffer_minNonUniform
+dEQP-VKSC.descriptor_indexing.uniform_buffer_no_runtime_array
 dEQP-VKSC.descriptor_indexing.uniform_texel_buffer
 dEQP-VKSC.descriptor_indexing.uniform_texel_buffer_after_bind
 dEQP-VKSC.descriptor_indexing.uniform_texel_buffer_after_bind_in_loop
@@ -101,3 +107,4 @@ dEQP-VKSC.descriptor_indexing.uniform_texel_buffer_in_loop
 dEQP-VKSC.descriptor_indexing.uniform_texel_buffer_in_loop_lifetime
 dEQP-VKSC.descriptor_indexing.uniform_texel_buffer_lifetime
 dEQP-VKSC.descriptor_indexing.uniform_texel_buffer_minNonUniform
+dEQP-VKSC.descriptor_indexing.uniform_texel_buffer_no_runtime_array

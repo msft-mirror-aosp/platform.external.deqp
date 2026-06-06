@@ -191,9 +191,6 @@ const std::string set_tesseation = "    gl_TessLevelOuter[0] = 1.0;\n"
                                    "    gl_TessLevelInner[0] = 1.0;\n"
                                    "    gl_TessLevelInner[1] = 1.0;\n";
 
-/* Input and output data type modifiers. */
-const std::string in_out_type_modifiers[] = {"in", "out", "uniform"};
-
 /* Types and appropriate initialisers, used throughout these tests */
 const var_descriptor var_descriptors[] = {
     {"bool", "", "true", "false", "N/A", "N/A", "N/A", "N/A", "N/A", "N/A", "N/A"},
@@ -7507,6 +7504,7 @@ void InteractionInterfaceArrays1<API>::test_shader_compilation(
 
         DEFAULT_MAIN_ENDING(tested_shader_type, source);
 
+        this->limit_active_shader_storage_block_number(tested_shader_type, 4);
         EXECUTE_SHADER_TEST(API::ALLOW_A_OF_A_ON_INTERFACE_BLOCKS, tested_shader_type, source);
     }
 }

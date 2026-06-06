@@ -8,11 +8,17 @@ endif ()
 add_subdirectory(subgroups)
 include_directories(subgroups)
 
+add_subdirectory(meshShader)
+include_directories(meshShader)
+
+
 set(GLCTS_COMMON_SRCS
 	glcAggressiveShaderOptimizationsTests.cpp
 	glcAggressiveShaderOptimizationsTests.hpp
 	glcApiCoverageTests.cpp
 	glcApiCoverageTests.hpp
+    glcBindImageTextureTests.cpp
+    glcBindImageTextureTests.hpp
 	glcBlendEquationAdvancedTests.cpp
 	glcBlendEquationAdvancedTests.hpp
 	glcBufferObjectsTests.cpp
@@ -149,6 +155,12 @@ set(GLCTS_COMMON_SRCS
 	glcCompressedFormatTests_data.inl
 	glcCompressedFormatTests.cpp
 	glcCompressedFormatTests.hpp
+	glcShaderImageLoadStoreTests.cpp
+	glcShaderImageLoadStoreTests.hpp
+	glcShaderStorageBufferObjectTests.cpp
+	glcShaderStorageBufferObjectTests.hpp
+	glcNegativeTextureLookupFunctionsBiasTests.cpp
+	glcNegativeTextureLookupFunctionsBiasTests.hpp
 	)
 
 set(GLCTS_COMMON_LIBS
@@ -157,6 +169,7 @@ set(GLCTS_COMMON_LIBS
 	tcutil-platform
 	eglutil
 	deqp-gl-subgroups
+	deqp-gl-meshShader
 	)
 
 # Add glslang

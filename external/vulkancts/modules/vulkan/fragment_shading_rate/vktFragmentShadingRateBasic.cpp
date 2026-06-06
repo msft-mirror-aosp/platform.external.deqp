@@ -100,6 +100,7 @@ struct CaseDef
     bool useDynamicState;
     bool useApiSampleMask;
     bool useSampleMaskIn;
+    bool useSampleMaskOut;
     bool conservativeEnable;
     VkConservativeRasterizationModeEXT conservativeMode;
     bool useDepthStencil; // == fragDepth || fragStencil
@@ -122,6 +123,7 @@ struct CaseDef
     uint32_t dsBaseMipLevel;
     bool multiSubpasses;
     bool maintenance6;
+    bool helperInvocation;
 
     bool useAttachment() const
     {
@@ -278,7 +280,8 @@ bool FSRTestInstance::Force1x1() const
     if (m_data.useApiSampleMask && !m_context.getFragmentShadingRateProperties().fragmentShadingRateWithSampleMask)
         return true;
 
-    if (m_data.useSampleMaskIn && !m_context.getFragmentShadingRateProperties().fragmentShadingRateWithShaderSampleMask)
+    if ((m_data.useSampleMaskIn || m_data.useSampleMaskOut) &&
+        !m_context.getFragmentShadingRateProperties().fragmentShadingRateWithShaderSampleMask)
         return true;
 
     if (m_data.conservativeEnable &&
@@ -657,14 +660,17 @@ void FSRTestCase::initPrograms(SourceCollections &programCollection) const
 
     fss <<
         // X component gets shading rate enum
-        "  col0.x = gl_ShadingRateEXT;\n"
-        "  col0.y = 0;\n"
-        // Z component gets packed primitiveID | atomic value
-        "  col0.z = (instanceIndex << 24) | ((atomicAdd(buf.counter, 1) + 1) & 0x00FFFFFFu);\n"
-        "  ivec2 fragCoordXY = ivec2(gl_FragCoord.xy);\n"
-        "  ivec2 fragSize = ivec2(1<<((gl_ShadingRateEXT/4)&3), 1<<(gl_ShadingRateEXT&3));\n"
-        // W component gets error code
-        "  col0.w = uint(zero)"
+        "  col0.x = gl_ShadingRateEXT;\n";
+    if (m_data.helperInvocation)
+        fss << "  col0.y = uint(gl_HelperInvocation);\n";
+    else
+        fss << "  col0.y = 0;\n";
+    // Z component gets packed primitiveID | atomic value
+    fss << "  col0.z = (instanceIndex << 24) | ((atomicAdd(buf.counter, 1) + 1) & 0x00FFFFFFu);\n"
+           "  ivec2 fragCoordXY = ivec2(gl_FragCoord.xy);\n"
+           "  ivec2 fragSize = ivec2(1<<((gl_ShadingRateEXT/4)&3), 1<<(gl_ShadingRateEXT&3));\n"
+           // W component gets error code
+           "  col0.w = uint(zero)"
         << (m_data.sampleShadingInput ? " * gl_SampleID" : "")
         << ";\n"
            "  if (((fragCoordXY - fragSize / 2) % fragSize) != ivec2(0,0))\n"
@@ -696,8 +702,11 @@ void FSRTestCase::initPrograms(SourceCollections &programCollection) const
             << ERROR_FRAGCOORD_IMPLICIT_DERIV << ";\n";
     }
     // Y component gets sample mask value
-    if (m_data.useSampleMaskIn)
-        fss << "  col0.y = gl_SampleMaskIn[0];\n";
+    if (m_data.useSampleMaskOut)
+        fss << "  gl_SampleMask[0] = 0x55555555;\n";
+
+    if (m_data.useSampleMaskIn || m_data.useSampleMaskOut)
+        fss << "  col0.y = (gl_SampleMaskIn[0]" << (m_data.useSampleMaskOut ? " & 0x55555555" : "") << ");\n";
 
     if (m_data.fragDepth)
         fss << "  gl_FragDepth = float(instanceIndex) / float(" << NUM_TRIANGLES << ");\n";
@@ -2544,6 +2553,9 @@ tcu::TestStatus FSRTestInstance::iterate(void)
                         invalidateAlloc(vk, device, secColorOutputBuffer->getAllocation());
                     }
 
+                    const bool fragmentShadingRateWithCustomSampleLocations =
+                        m_context.getFragmentShadingRateProperties().fragmentShadingRateWithCustomSampleLocations;
+
                     // Loop over all samples and validate the output
                     for (uint32_t layer = 0; layer < m_data.numColorLayers && res == QP_TEST_RESULT_PASS; ++layer)
                     {
@@ -2864,8 +2876,7 @@ tcu::TestStatus FSRTestInstance::iterate(void)
                                                 // samples in the same pixel must be covered.
                                                 if (m_data.conservativeEnable ||
                                                     (m_data.sampleLocations &&
-                                                     m_context.getFragmentShadingRateProperties()
-                                                         .fragmentShadingRateWithCustomSampleLocations))
+                                                     fragmentShadingRateWithCustomSampleLocations))
                                                 {
                                                     // If it's in the same pixel, expect it to be fully covered.
                                                     if (fx == x && fy == y && fsample[2] == 0)
@@ -3093,8 +3104,11 @@ void FSRTestInstance::preRenderCommands(VkCommandBuffer cmdBuffer, ImageWithMemo
     VkFlags allPipelineStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
-                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-                                VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
+    // VUID-vkCmdPipelineBarrier-dstStageMask-07318
+    if (m_data.useAttachment())
+        allPipelineStages |= VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
 
     if (m_data.geometryShader)
         allPipelineStages |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT;
@@ -3237,9 +3251,11 @@ void FSRTestInstance::preRenderCommands(VkCommandBuffer cmdBuffer, ImageWithMemo
 
     memBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     memBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
-                               VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR |
                                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    // VUID-vkCmdPipelineBarrier-dstAccessMask-02816
+    if (m_data.useAttachment())
+        memBarrier.dstAccessMask |= VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR;
     vk.cmdPipelineBarrier(cmdBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, allPipelineStages, 0, 1, &memBarrier, 0, nullptr,
                           0, nullptr);
 }
@@ -3259,9 +3275,41 @@ void FSRTestInstance::beginLegacyRender(VkCommandBuffer cmdBuffer, RenderPassWra
     if (m_data.multiSubpasses)
         attachments.push_back(secCbImageView);
 
-    const VkRenderPassAttachmentBeginInfo renderPassAttachmentBeginInfo{
+    // VUID-vkCmdBindPipeline-variableSampleLocations-01525
+    std::vector<VkSampleLocationEXT> sampleLocations;
+    VkSampleLocationsInfoEXT sampleLocationsInfo                     = {};
+    VkSubpassSampleLocationsEXT subpassSampleLocations               = {};
+    VkRenderPassSampleLocationsBeginInfoEXT sampleLocationsBeginInfo = {};
+    const void *pNext                                                = nullptr;
+
+    if (m_data.sampleLocations)
+    {
+        // All samples at pixel center, matching pipeline configuration
+        sampleLocations.resize(m_data.samples, {0.5f, 0.5f});
+
+        sampleLocationsInfo.sType                   = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT;
+        sampleLocationsInfo.pNext                   = nullptr;
+        sampleLocationsInfo.sampleLocationsPerPixel = (VkSampleCountFlagBits)m_data.samples;
+        sampleLocationsInfo.sampleLocationGridSize  = {1, 1};
+        sampleLocationsInfo.sampleLocationsCount    = (uint32_t)m_data.samples;
+        sampleLocationsInfo.pSampleLocations        = sampleLocations.data();
+
+        subpassSampleLocations.subpassIndex        = 0;
+        subpassSampleLocations.sampleLocationsInfo = sampleLocationsInfo;
+
+        sampleLocationsBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_SAMPLE_LOCATIONS_BEGIN_INFO_EXT;
+        sampleLocationsBeginInfo.pNext = nullptr;
+        sampleLocationsBeginInfo.attachmentInitialSampleLocationsCount = 0;
+        sampleLocationsBeginInfo.pAttachmentInitialSampleLocations     = nullptr;
+        sampleLocationsBeginInfo.postSubpassSampleLocationsCount       = 1;
+        sampleLocationsBeginInfo.pPostSubpassSampleLocations           = &subpassSampleLocations;
+
+        pNext = &sampleLocationsBeginInfo;
+    }
+
+    VkRenderPassAttachmentBeginInfo renderPassAttachmentBeginInfo{
         VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO, // VkStructureType sType;
-        nullptr,                                             // const void* pNext;
+        pNext,                                               // const void* pNext;
         (uint32_t)attachments.size(),                        // uint32_t attachmentCount;
         &attachments[0]                                      // const VkImageView* pAttachments;
     };
@@ -3281,7 +3329,7 @@ void FSRTestInstance::beginLegacyRender(VkCommandBuffer cmdBuffer, RenderPassWra
 
     renderPass.begin(vk, cmdBuffer, renderArea, m_data.dsClearOp ? static_cast<uint32_t>(clearVals.size()) : 0,
                      m_data.dsClearOp ? clearVals.data() : nullptr, VK_SUBPASS_CONTENTS_INLINE,
-                     imagelessFB ? &renderPassAttachmentBeginInfo : nullptr);
+                     imagelessFB ? &renderPassAttachmentBeginInfo : pNext);
 }
 
 void FSRTestInstance::drawCommandsOnNormalSubpass(
@@ -3608,6 +3656,7 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
 #ifndef CTS_USES_VULKANSC
         {26, "maintenance6"},
 #endif
+        {27, "samplemaskout"},
     };
 
     TestGroupCase dynCases[] = {
@@ -3738,6 +3787,7 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
 
                                         bool useApiSampleMask = groupNdx == 1;
                                         bool useSampleMaskIn  = groupNdx == 2;
+                                        bool useSampleMaskOut = groupNdx == 27;
                                         bool consRast         = groupNdx == 3 || groupNdx == 4;
                                         bool fragDepth        = groupNdx == 5 || groupNdx == 17 || groupNdx == 19 ||
                                                          groupNdx == 21 || groupNdx == 24;
@@ -3783,8 +3833,9 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
                                             continue;
 
                                         // Don't bother with geometry shader if we're testing conservative raster, sample mask, depth/stencil
-                                        if (useGeometryShader && (useApiSampleMask || useSampleMaskIn || consRast ||
-                                                                  fragDepth || fragStencil || maintenance6))
+                                        if (useGeometryShader &&
+                                            (useApiSampleMask || useSampleMaskIn || consRast || fragDepth ||
+                                             fragStencil || maintenance6 || useSampleMaskOut))
                                             continue;
 
                                         // Don't bother with geometry shader if we're testing non-dynamic state
@@ -3837,6 +3888,7 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
                                             (bool)dynCases[dynNdx].count, // bool useDynamicState;
                                             useApiSampleMask,             // bool useApiSampleMask;
                                             useSampleMaskIn,              // bool useSampleMaskIn;
+                                            useSampleMaskOut,             // bool useSampleMaskOut;
                                             consRast,                     // bool conservativeEnable;
                                             conservativeMode, // VkConservativeRasterizationModeEXT conservativeMode;
                                             fragDepth || fragStencil, // bool useDepthStencil;
@@ -3859,6 +3911,7 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
                                             baseMipLevel,             // uint32_t dsBaseMipLevel;
                                             multiPass,                // bool multiSubpasses;
                                             maintenance6,             // bool maintenance6;
+                                            false,                    // bool helperInvocation;
                                         };
 
                                         sampGroup->addChild(new FSRTestCase(testCtx, shaderCases[shaderNdx].name, c));
@@ -3902,6 +3955,7 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
                     false,                                           // bool useDynamicState;
                     true,                                            // bool useApiSampleMask;
                     false,                                           // bool useSampleMaskIn;
+                    false,                                           // bool useSampleMaskOut;
                     false,                                           // bool conservativeEnable;
                     VK_CONSERVATIVE_RASTERIZATION_MODE_UNDERESTIMATE_EXT, // VkConservativeRasterizationModeEXT conservativeMode;
                     false,                                                // bool useDepthStencil;
@@ -3924,6 +3978,52 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
                     0,                                                    // uint32_t dsBaseMipLevel;
                     false,                                                // bool multiSubpasses;
                     false,                                                // bool maintenance6;
+                    false,                                                // bool helperInvocation;
+                }));
+        }
+
+        if (!groupParams->useSecondaryCmdBuffer)
+        {
+            group->addChild(new FSRTestCase(
+                testCtx, "helper_invocation",
+                {
+                    groupParams,           // SharedGroupParams groupParams;
+                    123,                   // int32_t seed;
+                    {32, 33},              // VkExtent2D framebufferDim;
+                    VK_SAMPLE_COUNT_4_BIT, // VkSampleCountFlagBits samples;
+                    {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+                     VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR}, // VkFragmentShadingRateCombinerOpKHR combinerOp[2];
+                    AttachmentUsage::NO_ATTACHMENT,                  // AttachmentUsage attachmentUsage;
+                    true,                                            // bool shaderWritesRate;
+                    false,                                           // bool geometryShader;
+                    false,                                           // bool meshShader;
+                    false,                                           // bool useDynamicState;
+                    true,                                            // bool useApiSampleMask;
+                    false,                                           // bool useSampleMaskIn;
+                    false,                                           // bool useSampleMaskOut;
+                    false,                                           // bool conservativeEnable;
+                    VK_CONSERVATIVE_RASTERIZATION_MODE_UNDERESTIMATE_EXT, // VkConservativeRasterizationModeEXT conservativeMode;
+                    false,                                                // bool useDepthStencil;
+                    false,                                                // bool fragDepth;
+                    false,                                                // bool fragStencil;
+                    false,                                                // bool multiViewport;
+                    false,                                                // bool colorLayered;
+                    false,                                                // bool srLayered;
+                    1u,                                                   // uint32_t numColorLayers;
+                    false,                                                // bool multiView;
+                    false,                                                // bool correlationMask;
+                    false,                                                // bool interlock;
+                    false,                                                // bool sampleLocations;
+                    false,                                                // bool sampleShadingEnable;
+                    false,                                                // bool sampleShadingInput;
+                    false,                                                // bool sampleMaskTest;
+                    false,                                                // bool earlyAndLateTest;
+                    false,                                                // bool garbageAttachment;
+                    false,                                                // bool dsClearOp;
+                    0,                                                    // uint32_t dsBaseMipLevel;
+                    false,                                                // bool multiSubpasses;
+                    false,                                                // bool maintenance6;
+                    true,                                                 // bool helperInvocation;
                 }));
         }
 
@@ -3947,6 +4047,7 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
                     false,                                           // bool useDynamicState;
                     false,                                           // bool useApiSampleMask;
                     false,                                           // bool useSampleMaskIn;
+                    false,                                           // bool useSampleMaskOut;
                     false,                                           // bool conservativeEnable;
                     VK_CONSERVATIVE_RASTERIZATION_MODE_UNDERESTIMATE_EXT, // VkConservativeRasterizationModeEXT conservativeMode;
                     false,                                                // bool useDepthStencil;
@@ -3969,6 +4070,7 @@ void createBasicTests(tcu::TestContext &testCtx, tcu::TestCaseGroup *parentGroup
                     0,                                                    // uint32_t dsBaseMipLevel;
                     false,                                                // bool multiSubpasses;
                     false,                                                // bool maintenance6;
+                    false,                                                // bool helperInvocation;
                 }));
         }
 #endif // CTS_USES_VULKANSC

@@ -578,6 +578,8 @@ ShaderRenderCase::ShaderRenderCase(tcu::TestContext &testCtx, const std::string 
                                    const ShaderEvalFunc evalFunc, const UniformSetup *uniformSetup,
                                    const AttributeSetupFunc attribFunc)
     : vkt::TestCase(testCtx, name)
+    , m_vertShaderBuildOptions(nullptr)
+    , m_fragShaderBuildOptions(nullptr)
     , m_isVertexCase(isVertexCase)
     , m_evaluator(new ShaderEvaluator(evalFunc))
     , m_uniformSetup(uniformSetup ? uniformSetup : new UniformSetup())
@@ -589,6 +591,8 @@ ShaderRenderCase::ShaderRenderCase(tcu::TestContext &testCtx, const std::string 
                                    const ShaderEvaluator *evaluator, const UniformSetup *uniformSetup,
                                    const AttributeSetupFunc attribFunc)
     : vkt::TestCase(testCtx, name)
+    , m_vertShaderBuildOptions(nullptr)
+    , m_fragShaderBuildOptions(nullptr)
     , m_isVertexCase(isVertexCase)
     , m_evaluator(evaluator)
     , m_uniformSetup(uniformSetup ? uniformSetup : new UniformSetup())
@@ -602,8 +606,13 @@ ShaderRenderCase::~ShaderRenderCase(void)
 
 void ShaderRenderCase::initPrograms(vk::SourceCollections &programCollection) const
 {
-    programCollection.glslSources.add("vert") << glu::VertexSource(m_vertShaderSource);
-    programCollection.glslSources.add("frag") << glu::FragmentSource(m_fragShaderSource);
+    const ShaderBuildOptions vertBuildOptions =
+        (m_vertShaderBuildOptions ? *m_vertShaderBuildOptions : ShaderBuildOptions());
+    const ShaderBuildOptions fragBuildOptions =
+        (m_fragShaderBuildOptions ? *m_fragShaderBuildOptions : ShaderBuildOptions());
+
+    programCollection.glslSources.add("vert") << glu::VertexSource(m_vertShaderSource) << vertBuildOptions;
+    programCollection.glslSources.add("frag") << glu::FragmentSource(m_fragShaderSource) << fragBuildOptions;
 }
 
 TestInstance *ShaderRenderCase::createInstance(Context &context) const
@@ -1692,6 +1701,22 @@ void ShaderRenderCaseInstance::createSamplerUniform(uint32_t bindingLocation, Te
         VK_IMAGE_LAYOUT_UNDEFINED // VkImageLayout initialLayout;
     };
 
+    // VUID-VkImageCreateInfo-imageCreateMaxMipLevels-02251
+    {
+        VkImageFormatProperties properties;
+        if (getInstanceInterface().getPhysicalDeviceImageFormatProperties(
+                getPhysicalDevice(), format, imageType, VK_IMAGE_TILING_OPTIMAL, imageUsageFlags, imageCreateFlags,
+                &properties) == VK_ERROR_FORMAT_NOT_SUPPORTED)
+        {
+            TCU_THROW(NotSupportedError, "Format not supported");
+        }
+
+        if ((properties.sampleCounts & textureParams.samples) != textureParams.samples)
+        {
+            TCU_THROW(NotSupportedError, "Sample count not supported");
+        }
+    }
+
     if (m_imageBackingMode == IMAGE_BACKING_MODE_SPARSE)
     {
         checkSparseSupport(imageParams);
@@ -2524,11 +2549,11 @@ bool ShaderRenderCaseInstance::compareImages(const tcu::Surface &resImage, const
 {
     if (m_fuzzyCompare)
         return tcu::fuzzyCompare(m_context.getTestContext().getLog(), "ComparisonResult", "Image comparison result",
-                                 refImage, resImage, errorThreshold, tcu::COMPARE_LOG_EVERYTHING);
+                                 refImage, resImage, errorThreshold, tcu::COMPARE_LOG_ON_ERROR);
     else
         return tcu::pixelThresholdCompare(m_context.getTestContext().getLog(), "ComparisonResult",
                                           "Image comparison result", refImage, resImage, tcu::RGBA(1, 1, 1, 1),
-                                          tcu::COMPARE_LOG_EVERYTHING);
+                                          tcu::COMPARE_LOG_ON_ERROR);
 }
 
 } // namespace sr

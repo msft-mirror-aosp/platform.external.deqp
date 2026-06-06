@@ -106,6 +106,7 @@ typedef PointerWrapper<VkPipelineBinaryInfoKHR> PipelineBinaryInfoWrapper;
 typedef VkPipelineCreateFlags2KHR PipelineCreateFlags2;
 typedef VkShaderCreateFlagsEXT ShaderCreateFlags;
 typedef PointerWrapper<VkPipelineRobustnessCreateInfoEXT> PipelineRobustnessCreateInfoWrapper;
+typedef PointerWrapper<VkCustomResolveCreateInfoEXT> PipelineCustomResolveCreateInfoWrapper;
 #else
 typedef PointerWrapper<void> PipelineViewportDepthClipControlCreateInfoWrapper;
 typedef PointerWrapper<void> PipelineRenderingCreateInfoWrapper;
@@ -118,6 +119,7 @@ typedef PointerWrapper<void> PipelineBinaryInfoWrapper;
 typedef uint64_t PipelineCreateFlags2;
 typedef uint32_t ShaderCreateFlags;
 typedef PointerWrapper<void> PipelineRobustnessCreateInfoWrapper;
+typedef PointerWrapper<void> PipelineCustomResolveCreateInfoWrapper;
 #endif
 
 PipelineCreateFlags2 translateCreateFlag(VkPipelineCreateFlags flagToTranslate);
@@ -202,6 +204,12 @@ public:
     RenderPassWrapper() = default;
     RenderPassWrapper(const DeviceInterface &vk, VkDevice device, const VkRenderPassCreateInfo2 *pCreateInfo,
                       bool dynamicRendering);
+#ifndef CTS_USES_VULKANSC
+    RenderPassWrapper(const DeviceInterface &vk, VkDevice device, const VkRenderPassCreateInfo *pCreateInfo,
+                      const VkAttachmentFeedbackLoopInfoEXT *attachmentFeedbackLoopInfo);
+#endif
+    RenderPassWrapper(const DeviceInterface &vk, VkDevice device, const VkRenderPassCreateInfo *pCreateInfo,
+                      bool dynamicRendering);
     RenderPassWrapper(PipelineConstructionType pipelineConstructionType, const DeviceInterface &vk, VkDevice device,
                       const VkRenderPassCreateInfo *pCreateInfo);
     RenderPassWrapper(PipelineConstructionType pipelineConstructionType, const DeviceInterface &vk, VkDevice device,
@@ -219,15 +227,20 @@ public:
     RenderPassWrapper(RenderPassWrapper &&rhs) noexcept;
     RenderPassWrapper &operator=(RenderPassWrapper &&rhs) noexcept;
 
+    // Clones the existing render pass by internally storing the same VkRenderPass handle. The new render pass wrapper
+    // will not manage the lifetime of the VkRenderPass object, but it will allow you to create new framebuffers
+    // sharing the same render pass.
+    RenderPassWrapper clone() const;
+
     ~RenderPassWrapper() = default;
 
     const VkRenderPass operator*(void) const
     {
-        return *m_renderPass;
+        return m_renderPass;
     }
     const VkRenderPass get(void) const
     {
-        return *m_renderPass;
+        return m_renderPass;
     }
     const VkFramebuffer getFramebuffer(void) const
     {
@@ -268,11 +281,14 @@ public:
 private:
     void beginRendering(const DeviceInterface &vk, const VkCommandBuffer commandBuffer) const;
 
-    bool m_isDynamicRendering;
-    vk::Move<vk::VkRenderPass> m_renderPass;
+    bool m_isDynamicRendering = false;
+    vk::Move<vk::VkRenderPass> m_renderPassPtr;
+    vk::VkRenderPass m_renderPass = VK_NULL_HANDLE;
     vk::Move<vk::VkFramebuffer> m_framebuffer;
 
 #ifndef CTS_USES_VULKANSC
+    vk::VkAttachmentFeedbackLoopInfoEXT m_attachmentFeedbackLoopInfo = {};
+
     struct Subpass
     {
         struct Attachment
@@ -317,7 +333,9 @@ private:
     std::vector<uint32_t> m_viewMasks;
     mutable bool m_secondaryCommandBuffers;
 
-    void clearAttachments(const DeviceInterface &vk, const VkCommandBuffer commandBuffer) const;
+    // Returns true if any attachment was cleared.
+    bool clearAttachments(const DeviceInterface &vk, const VkCommandBuffer commandBuffer) const;
+
     void updateLayout(VkImage updatedImage, VkImageLayout newLayout) const;
     void transitionLayouts(const DeviceInterface &vk, const VkCommandBuffer commandBuffer, const Subpass &subpass,
                            bool renderPassBegin) const;
@@ -604,7 +622,8 @@ public:
         const VkPipelineCache partPipelineCache                        = VK_NULL_HANDLE,
         PipelineCreationFeedbackCreateInfoWrapper partCreationFeedback = PipelineCreationFeedbackCreateInfoWrapper(),
         RenderingInputAttachmentIndexInfoWrapper renderingInputAttachmentIndexInfo =
-            RenderingInputAttachmentIndexInfoWrapper());
+            RenderingInputAttachmentIndexInfoWrapper(),
+        PipelineCustomResolveCreateInfoWrapper customResolve = PipelineCustomResolveCreateInfoWrapper());
 
     // Note: VkPipelineShaderStageModuleIdentifierCreateInfoEXT::pIdentifier will not be copied. They need to continue to exist outside this wrapper.
     GraphicsPipelineWrapper &setupFragmentShaderState2(
@@ -619,7 +638,8 @@ public:
         PipelineCreationFeedbackCreateInfoWrapper partCreationFeedback = PipelineCreationFeedbackCreateInfoWrapper(),
         RenderingInputAttachmentIndexInfoWrapper renderingInputAttachmentIndexInfo =
             RenderingInputAttachmentIndexInfoWrapper(),
-        PipelineBinaryInfoWrapper partBinaries = PipelineBinaryInfoWrapper());
+        PipelineBinaryInfoWrapper partBinaries               = PipelineBinaryInfoWrapper(),
+        PipelineCustomResolveCreateInfoWrapper customResolve = PipelineCustomResolveCreateInfoWrapper());
 
     // Setup fragment output state.
     GraphicsPipelineWrapper &setupFragmentOutputState(
@@ -630,7 +650,8 @@ public:
         PipelineCreationFeedbackCreateInfoWrapper partCreationFeedback = PipelineCreationFeedbackCreateInfoWrapper(),
         RenderingAttachmentLocationInfoWrapper renderingAttachmentLocationInfo =
             RenderingAttachmentLocationInfoWrapper(),
-        PipelineBinaryInfoWrapper partBinaries = PipelineBinaryInfoWrapper());
+        PipelineBinaryInfoWrapper partBinaries               = PipelineBinaryInfoWrapper(),
+        PipelineCustomResolveCreateInfoWrapper customResolve = PipelineCustomResolveCreateInfoWrapper());
 
     // Build pipeline object out of provided state.
     void buildPipeline(

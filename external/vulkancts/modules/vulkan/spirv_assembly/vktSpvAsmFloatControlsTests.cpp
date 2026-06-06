@@ -591,7 +591,8 @@ struct conversionDetail
     typedef typename TO_FLOAT_TYPE::StorageType ToInt;
 
     // How many bits will be removed from the mantissa by the conversion?
-    static const int excessWidth = FROM_FLOAT_TYPE::MANTISSA_BITS - TO_FLOAT_TYPE::MANTISSA_BITS;
+    static const int excessWidth =
+        static_cast<int>(FROM_FLOAT_TYPE::MANTISSA_BITS) - static_cast<int>(TO_FLOAT_TYPE::MANTISSA_BITS);
 
     // 'tie' contains the bits for the "1y, y is 0" case in RoundCase table.
     // All the positions in tie32 will be thrown away, but help determine
@@ -2674,8 +2675,14 @@ void TestCasesBuilder::build(vector<OperationTestCase> &testCases, TypeTestResul
             OperationId operation = binaryCase.operationId;
             testCases.emplace_back("denorm_op_var_flush_to_zero", B_DENORM_FLUSH, operation, V_DENORM, V_ONE,
                                    binaryCase.opVarResult, fp16NoStorage);
-            testCases.emplace_back("denorm_op_denorm_flush_to_zero", B_DENORM_FLUSH, operation, V_DENORM, V_DENORM,
-                                   binaryCase.opDenormResult, fp16NoStorage);
+            if (operation != OID_SSTEP)
+            {
+                // With flush to zero, the result of calculating a denorm value should be zero, so both arguments of the
+                // SmoothStep function are identical and the result of the function is undefined in those cases. This
+                // cannot be fixed by using two different denorm values due to the DenormFlushToZero execution mode.
+                testCases.emplace_back("denorm_op_denorm_flush_to_zero", B_DENORM_FLUSH, operation, V_DENORM, V_DENORM,
+                                       binaryCase.opDenormResult, fp16NoStorage);
+            }
             testCases.emplace_back("denorm_op_inf_flush_to_zero", B_DENORM_FLUSH | B_ZIN_PRESERVE, operation, V_DENORM,
                                    V_INF, binaryCase.opInfResult, fp16NoStorage);
             testCases.emplace_back("denorm_op_nan_flush_to_zero", B_DENORM_FLUSH | B_ZIN_PRESERVE, operation, V_DENORM,

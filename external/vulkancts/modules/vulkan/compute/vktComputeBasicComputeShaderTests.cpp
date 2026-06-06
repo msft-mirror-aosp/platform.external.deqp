@@ -46,8 +46,10 @@
 #include "vkCmdUtil.hpp"
 #include "vkObjUtil.hpp"
 #include "vkBufferWithMemory.hpp"
-#include "vkSafetyCriticalUtil.hpp"
 #include "vkImageWithMemory.hpp"
+#ifdef CTS_USES_VULKANSC
+#include "vkSafetyCriticalUtil.hpp"
+#endif // CTS_USES_VULKANSC
 
 #include "tcuCommandLine.hpp"
 #include "tcuTestLog.hpp"
@@ -1120,6 +1122,95 @@ tcu::TestStatus CopySSBOToImageTestInstance::iterate(void)
     return tcu::TestStatus::pass("Compute succeeded");
 }
 
+Move<VkDevice> getRobustDevice(Context &context, bool enable64BitIndexing)
+{
+    DE_UNREF(enable64BitIndexing);
+    const auto &vki           = context.getInstanceInterface();
+    const float queuePriority = 1.0f;
+    // Create a universal queue that supports graphics and compute
+    const VkDeviceQueueCreateInfo queueParams = {
+        VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, // VkStructureType              sType;
+        nullptr,                                    // const void*                  pNext;
+        0u,                                         // VkDeviceQueueCreateFlags     flags;
+        context.getUniversalQueueFamilyIndex(),     // uint32_t                     queueFamilyIndex;
+        1u,                                         // uint32_t                     queueCount;
+        &queuePriority                              // const float*                 pQueuePriorities;
+    };
+
+    VkPhysicalDeviceFeatures2 features2 = getPhysicalDeviceFeatures2(vki, context.getPhysicalDevice());
+    VkPhysicalDeviceRobustness2FeaturesEXT robustness2Features = initVulkanStructure(&features2);
+    robustness2Features.robustBufferAccess2                    = true;
+    const auto &extensionPtrs                                  = context.getDeviceCreationExtensions();
+
+    void *pNext = (void *)&robustness2Features;
+
+#ifndef CTS_USES_VULKANSC
+    VkPhysicalDeviceShader64BitIndexingFeaturesEXT indexingFeatures = initVulkanStructure();
+    if (enable64BitIndexing)
+    {
+        indexingFeatures.shader64BitIndexing = true;
+        indexingFeatures.pNext               = pNext;
+        pNext                                = &indexingFeatures;
+    }
+#endif
+
+#ifdef CTS_USES_VULKANSC
+    VkDeviceObjectReservationCreateInfo memReservationInfo = context.getTestContext().getCommandLine().isSubProcess() ?
+                                                                 context.getResourceInterface()->getStatMax() :
+                                                                 resetDeviceObjectReservationCreateInfo();
+    memReservationInfo.pNext                               = pNext;
+    pNext                                                  = &memReservationInfo;
+
+    VkPhysicalDeviceVulkanSC10Features sc10Features = createDefaultSC10Features();
+    sc10Features.pNext                              = pNext;
+    pNext                                           = &sc10Features;
+
+    VkPipelineCacheCreateInfo pcCI;
+    std::vector<VkPipelinePoolSize> poolSizes;
+    if (context.getTestContext().getCommandLine().isSubProcess())
+    {
+        if (context.getResourceInterface()->getCacheDataSize() > 0)
+        {
+            pcCI = {
+                VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, // VkStructureType              sType;
+                nullptr,                                      // const void*                  pNext;
+                VK_PIPELINE_CACHE_CREATE_READ_ONLY_BIT |
+                    VK_PIPELINE_CACHE_CREATE_USE_APPLICATION_STORAGE_BIT, // VkPipelineCacheCreateFlags   flags;
+                context.getResourceInterface()->getCacheDataSize(), // uintptr_t                    initialDataSize;
+                context.getResourceInterface()->getCacheData()      // const void*                  pInitialData;
+            };
+            memReservationInfo.pipelineCacheCreateInfoCount = 1;
+            memReservationInfo.pPipelineCacheCreateInfos    = &pcCI;
+        }
+
+        poolSizes = context.getResourceInterface()->getPipelinePoolSizes();
+        if (!poolSizes.empty())
+        {
+            memReservationInfo.pipelinePoolSizeCount = static_cast<uint32_t>(poolSizes.size());
+            memReservationInfo.pPipelinePoolSizes    = poolSizes.data();
+        }
+    }
+#endif
+
+    const VkDeviceCreateInfo deviceParams = {
+        VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, // VkStructureType                  sType;
+        pNext,                                // const void*                      pNext;
+        0u,                                   // VkDeviceCreateFlags              flags;
+        1u,                                   // uint32_t                         queueCreateInfoCount;
+        &queueParams,                         // const VkDeviceQueueCreateInfo*   pQueueCreateInfos;
+        0u,                                   // uint32_t                         enabledLayerCount;
+        nullptr,                              // const char* const*               ppEnabledLayerNames;
+        de::sizeU32(extensionPtrs),           // uint32_t                         enabledExtensionCount;
+        de::dataOrNull(extensionPtrs),        // const char* const*               ppEnabledExtensionNames;
+        nullptr                               // const VkPhysicalDeviceFeatures*  pEnabledFeatures;
+    };
+    const auto instance = context.getInstance();
+
+    return createCustomDevice(context.getTestContext().getCommandLine().isValidationEnabled(),
+                              context.getPlatformInterface(), instance, vki, context.getPhysicalDevice(),
+                              &deviceParams);
+}
+
 class BufferToBufferInvertTest : public vkt::TestCase
 {
 public:
@@ -1133,47 +1224,59 @@ public:
 
     static BufferToBufferInvertTest *CopyInvertSSBOCase(
         tcu::TestContext &testCtx, const std::string &name, const uint32_t numValues, const tcu::IVec3 &localSize,
-        const tcu::IVec3 &workSize, const vk::ComputePipelineConstructionType computePipelineConstructionType);
+        const tcu::IVec3 &workSize, const vk::ComputePipelineConstructionType computePipelineConstructionType,
+        const bool doBoundsCheck = false, const bool deviceLocal = false, const bool use64bExecutionMode = false);
 
 private:
     BufferToBufferInvertTest(tcu::TestContext &testCtx, const std::string &name, const uint32_t numValues,
                              const tcu::IVec3 &localSize, const tcu::IVec3 &workSize, const BufferType bufferType,
-                             const vk::ComputePipelineConstructionType computePipelineConstructionType);
+                             const vk::ComputePipelineConstructionType computePipelineConstructionType,
+                             const bool doBoundsCheck, const bool deviceLocal, const bool use64bExecutionMode);
 
     const BufferType m_bufferType;
     const uint32_t m_numValues;
     const tcu::IVec3 m_localSize;
     const tcu::IVec3 m_workSize;
     vk::ComputePipelineConstructionType m_computePipelineConstructionType;
+    const bool m_doBoundsCheck;
+    const bool m_deviceLocal;
+    const bool m_use64bExecutionMode;
 };
 
 class BufferToBufferInvertTestInstance : public vkt::TestInstance
 {
 public:
-    BufferToBufferInvertTestInstance(Context &context, const uint32_t numValues, const tcu::IVec3 &localSize,
-                                     const tcu::IVec3 &workSize, const BufferType bufferType,
-                                     const vk::ComputePipelineConstructionType computePipelineConstructionType);
+    BufferToBufferInvertTestInstance(Context &context, const uint32_t numValues, const tcu::IVec3 &workSize,
+                                     const BufferType bufferType,
+                                     const vk::ComputePipelineConstructionType computePipelineConstructionType,
+                                     const bool doBoundsCheck, const bool deviceLocal, const bool use64bExecutionMode);
 
     tcu::TestStatus iterate(void);
 
 private:
     const BufferType m_bufferType;
     const uint32_t m_numValues;
-    const tcu::IVec3 m_localSize;
     const tcu::IVec3 m_workSize;
     vk::ComputePipelineConstructionType m_computePipelineConstructionType;
+    const bool m_doBoundsCheck;
+    const bool m_deviceLocal;
+    const bool m_use64bExecutionMode;
 };
 
 BufferToBufferInvertTest::BufferToBufferInvertTest(
     tcu::TestContext &testCtx, const std::string &name, const uint32_t numValues, const tcu::IVec3 &localSize,
     const tcu::IVec3 &workSize, const BufferType bufferType,
-    const vk::ComputePipelineConstructionType computePipelineConstructionType)
+    const vk::ComputePipelineConstructionType computePipelineConstructionType, const bool doBoundsCheck,
+    const bool deviceLocal, const bool use64bExecutionMode)
     : TestCase(testCtx, name)
     , m_bufferType(bufferType)
     , m_numValues(numValues)
     , m_localSize(localSize)
     , m_workSize(workSize)
     , m_computePipelineConstructionType(computePipelineConstructionType)
+    , m_doBoundsCheck(doBoundsCheck)
+    , m_deviceLocal(deviceLocal)
+    , m_use64bExecutionMode(use64bExecutionMode)
 {
     DE_ASSERT(m_numValues % (multiplyComponents(m_workSize) * multiplyComponents(m_localSize)) == 0);
     DE_ASSERT(m_bufferType == BUFFER_TYPE_UNIFORM || m_bufferType == BUFFER_TYPE_SSBO);
@@ -1184,21 +1287,42 @@ BufferToBufferInvertTest *BufferToBufferInvertTest::UBOToSSBOInvertCase(
     const tcu::IVec3 &workSize, const vk::ComputePipelineConstructionType computePipelineConstructionType)
 {
     return new BufferToBufferInvertTest(testCtx, name, numValues, localSize, workSize, BUFFER_TYPE_UNIFORM,
-                                        computePipelineConstructionType);
+                                        computePipelineConstructionType, false, false, false);
 }
 
 BufferToBufferInvertTest *BufferToBufferInvertTest::CopyInvertSSBOCase(
     tcu::TestContext &testCtx, const std::string &name, const uint32_t numValues, const tcu::IVec3 &localSize,
-    const tcu::IVec3 &workSize, const vk::ComputePipelineConstructionType computePipelineConstructionType)
+    const tcu::IVec3 &workSize, const vk::ComputePipelineConstructionType computePipelineConstructionType,
+    const bool doBoundsCheck, const bool deviceLocal, const bool use64bExecutionMode)
 {
     return new BufferToBufferInvertTest(testCtx, name, numValues, localSize, workSize, BUFFER_TYPE_SSBO,
-                                        computePipelineConstructionType);
+                                        computePipelineConstructionType, doBoundsCheck, deviceLocal,
+                                        use64bExecutionMode);
 }
 
 void BufferToBufferInvertTest::checkSupport(Context &context) const
 {
     checkShaderObjectRequirements(context.getInstanceInterface(), context.getPhysicalDevice(),
                                   m_computePipelineConstructionType);
+#ifndef CTS_USES_VULKANSC
+    if (m_numValues > (1U << (32 - 4)))
+    {
+        if (!context.getShader64BitIndexingFeaturesEXT().shader64BitIndexing)
+            TCU_THROW(NotSupportedError, "shader64BitIndexing not supported by this implementation");
+    }
+#endif
+    if (m_doBoundsCheck)
+    {
+        vk::VkPhysicalDeviceRobustness2FeaturesEXT robustness2Features = vk::initVulkanStructure();
+        vk::VkPhysicalDeviceFeatures2 features2                        = vk::initVulkanStructure(&robustness2Features);
+
+        context.requireDeviceFunctionality("VK_EXT_robustness2");
+
+        context.getInstanceInterface().getPhysicalDeviceFeatures2(context.getPhysicalDevice(), &features2);
+
+        if (!robustness2Features.robustBufferAccess2)
+            TCU_THROW(NotSupportedError, "robustBufferAccess2 not supported by this implementation");
+    }
 }
 
 void BufferToBufferInvertTest::initPrograms(SourceCollections &sourceCollections) const
@@ -1228,18 +1352,23 @@ void BufferToBufferInvertTest::initPrograms(SourceCollections &sourceCollections
     }
     else if (m_bufferType == BUFFER_TYPE_SSBO)
     {
-        src << "#version 310 es\n"
-            << "layout (local_size_x = " << m_localSize.x() << ", local_size_y = " << m_localSize.y()
+        src << "#version 310 es\n";
+        if (m_use64bExecutionMode)
+        {
+            src << "#extension GL_EXT_shader_64bit_indexing : enable\n"
+                   "#pragma shader_64bit_indexing\n";
+        }
+        src << "layout (local_size_x = " << m_localSize.x() << ", local_size_y = " << m_localSize.y()
             << ", local_size_z = " << m_localSize.z() << ") in;\n"
             << "layout(binding = 0, std140) readonly buffer Input {\n"
-            << "    uint values[" << m_numValues << "];\n"
+            << "    uint values[];\n"
             << "} sb_in;\n"
             << "layout (binding = 1, std140) writeonly buffer Output {\n"
-            << "    uint values[" << m_numValues << "];\n"
+            << "    uint values[];\n"
             << "} sb_out;\n"
             << "void main (void) {\n"
             << "    uvec3 size           = gl_NumWorkGroups * gl_WorkGroupSize;\n"
-            << "    uint numValuesPerInv = uint(sb_in.values.length()) / (size.x*size.y*size.z);\n"
+            << "    uint numValuesPerInv = uint(sb_out.values.length()) / (size.x*size.y*size.z);\n"
             << "    uint groupNdx        = size.x*size.y*gl_GlobalInvocationID.z + size.x*gl_GlobalInvocationID.y + "
                "gl_GlobalInvocationID.x;\n"
             << "    uint offset          = numValuesPerInv*groupNdx;\n"
@@ -1254,147 +1383,230 @@ void BufferToBufferInvertTest::initPrograms(SourceCollections &sourceCollections
 
 TestInstance *BufferToBufferInvertTest::createInstance(Context &context) const
 {
-    return new BufferToBufferInvertTestInstance(context, m_numValues, m_localSize, m_workSize, m_bufferType,
-                                                m_computePipelineConstructionType);
+    return new BufferToBufferInvertTestInstance(context, m_numValues, m_workSize, m_bufferType,
+                                                m_computePipelineConstructionType, m_doBoundsCheck, m_deviceLocal,
+                                                m_use64bExecutionMode);
 }
 
 BufferToBufferInvertTestInstance::BufferToBufferInvertTestInstance(
-    Context &context, const uint32_t numValues, const tcu::IVec3 &localSize, const tcu::IVec3 &workSize,
-    const BufferType bufferType, const vk::ComputePipelineConstructionType computePipelineConstructionType)
+    Context &context, const uint32_t numValues, const tcu::IVec3 &workSize, const BufferType bufferType,
+    const vk::ComputePipelineConstructionType computePipelineConstructionType, const bool doBoundsCheck,
+    const bool deviceLocal, const bool use64bExecutionMode)
     : TestInstance(context)
     , m_bufferType(bufferType)
     , m_numValues(numValues)
-    , m_localSize(localSize)
     , m_workSize(workSize)
     , m_computePipelineConstructionType(computePipelineConstructionType)
+    , m_doBoundsCheck(doBoundsCheck)
+    , m_deviceLocal(deviceLocal)
+    , m_use64bExecutionMode(use64bExecutionMode)
 {
 }
 
 tcu::TestStatus BufferToBufferInvertTestInstance::iterate(void)
 {
-    const DeviceInterface &vk       = m_context.getDeviceInterface();
-    const VkDevice device           = m_context.getDevice();
-    const VkQueue queue             = m_context.getUniversalQueue();
-    const uint32_t queueFamilyIndex = m_context.getUniversalQueueFamilyIndex();
-    Allocator &allocator            = m_context.getDefaultAllocator();
-
-    // Customize the test based on buffer type
-
-    const VkBufferUsageFlags inputBufferUsageFlags =
-        (m_bufferType == BUFFER_TYPE_UNIFORM ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    const VkDescriptorType inputBufferDescriptorType =
-        (m_bufferType == BUFFER_TYPE_UNIFORM ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-    const uint32_t randomSeed = (m_bufferType == BUFFER_TYPE_UNIFORM ? 0x111223f : 0x124fef);
-
-    // Create an input buffer
-
     const VkDeviceSize bufferSizeBytes = sizeof(tcu::UVec4) * m_numValues;
-    const BufferWithMemory inputBuffer(vk, device, allocator,
-                                       makeBufferCreateInfo(bufferSizeBytes, inputBufferUsageFlags),
-                                       MemoryRequirement::HostVisible);
-
-    // Fill the input buffer with data
+    try
     {
-        de::Random rnd(randomSeed);
-        const Allocation &inputBufferAllocation = inputBuffer.getAllocation();
-        tcu::UVec4 *bufferPtr                   = static_cast<tcu::UVec4 *>(inputBufferAllocation.getHostPtr());
-        for (uint32_t i = 0; i < m_numValues; ++i)
-            bufferPtr[i].x() = rnd.getUint32();
-
-        flushAlloc(vk, device, inputBufferAllocation);
-    }
-
-    // Create an output buffer
-
-    const BufferWithMemory outputBuffer(vk, device, allocator,
-                                        makeBufferCreateInfo(bufferSizeBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
-                                        MemoryRequirement::HostVisible);
-
-    // Create descriptor set
-
-    const Unique<VkDescriptorSetLayout> descriptorSetLayout(
-        DescriptorSetLayoutBuilder()
-            .addSingleBinding(inputBufferDescriptorType, VK_SHADER_STAGE_COMPUTE_BIT)
-            .addSingleBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
-            .build(vk, device));
-
-    const Unique<VkDescriptorPool> descriptorPool(
-        DescriptorPoolBuilder()
-            .addType(inputBufferDescriptorType)
-            .addType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-            .build(vk, device, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, 1u));
-
-    const Unique<VkDescriptorSet> descriptorSet(makeDescriptorSet(vk, device, *descriptorPool, *descriptorSetLayout));
-
-    const VkDescriptorBufferInfo inputBufferDescriptorInfo =
-        makeDescriptorBufferInfo(*inputBuffer, 0ull, bufferSizeBytes);
-    const VkDescriptorBufferInfo outputBufferDescriptorInfo =
-        makeDescriptorBufferInfo(*outputBuffer, 0ull, bufferSizeBytes);
-    DescriptorSetUpdateBuilder()
-        .writeSingle(*descriptorSet, DescriptorSetUpdateBuilder::Location::binding(0u), inputBufferDescriptorType,
-                     &inputBufferDescriptorInfo)
-        .writeSingle(*descriptorSet, DescriptorSetUpdateBuilder::Location::binding(1u),
-                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &outputBufferDescriptorInfo)
-        .update(vk, device);
-
-    // Perform the computation
-
-    ComputePipelineWrapper pipeline(vk, device, m_computePipelineConstructionType,
-                                    m_context.getBinaryCollection().get("comp"));
-    pipeline.setDescriptorSetLayout(descriptorSetLayout.get());
-    pipeline.buildPipeline();
-
-    const VkBufferMemoryBarrier hostWriteBarrier = makeBufferMemoryBarrier(
-        VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, *inputBuffer, 0ull, bufferSizeBytes);
-
-    const VkBufferMemoryBarrier shaderWriteBarrier = makeBufferMemoryBarrier(
-        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, *outputBuffer, 0ull, bufferSizeBytes);
-
-    const Unique<VkCommandPool> cmdPool(makeCommandPool(vk, device, queueFamilyIndex));
-    const Unique<VkCommandBuffer> cmdBuffer(
-        allocateCommandBuffer(vk, device, *cmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY));
-
-    // Start recording commands
-
-    beginCommandBuffer(vk, *cmdBuffer);
-
-    pipeline.bind(*cmdBuffer);
-    vk.cmdBindDescriptorSets(*cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.getPipelineLayout(), 0u, 1u,
-                             &descriptorSet.get(), 0u, nullptr);
-
-    vk.cmdPipelineBarrier(*cmdBuffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                          (VkDependencyFlags)0, 0, nullptr, 1, &hostWriteBarrier, 0, nullptr);
-    vk.cmdDispatch(*cmdBuffer, m_workSize.x(), m_workSize.y(), m_workSize.z());
-    vk.cmdPipelineBarrier(*cmdBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                          (VkDependencyFlags)0, 0, nullptr, 1, &shaderWriteBarrier, 0, nullptr);
-
-    endCommandBuffer(vk, *cmdBuffer);
-
-    // Wait for completion
-
-    submitCommandsAndWait(vk, device, queue, *cmdBuffer);
-
-    // Validate the results
-
-    const Allocation &outputBufferAllocation = outputBuffer.getAllocation();
-    invalidateAlloc(vk, device, outputBufferAllocation);
-
-    const tcu::UVec4 *bufferPtr    = static_cast<tcu::UVec4 *>(outputBufferAllocation.getHostPtr());
-    const tcu::UVec4 *refBufferPtr = static_cast<tcu::UVec4 *>(inputBuffer.getAllocation().getHostPtr());
-
-    for (uint32_t ndx = 0; ndx < m_numValues; ++ndx)
-    {
-        const uint32_t res = bufferPtr[ndx].x();
-        const uint32_t ref = ~refBufferPtr[ndx].x();
-
-        if (res != ref)
+        Move<VkDevice> robustDevice;
+        if (m_doBoundsCheck)
         {
-            std::ostringstream msg;
-            msg << "Comparison failed for Output.values[" << ndx << "]";
-            return tcu::TestStatus::fail(msg.str());
+            robustDevice = getRobustDevice(m_context, bufferSizeBytes >= (1ULL << 32));
         }
+
+        const auto &vki     = m_context.getInstanceInterface();
+        const auto &vkp     = m_context.getPlatformInterface();
+        const auto device   = m_doBoundsCheck ? *robustDevice : m_context.getDevice();
+        const auto instance = m_context.getInstance();
+
+        const uint32_t queueFamilyIndex = m_context.getUniversalQueueFamilyIndex();
+        auto driver = de::MovePtr<DeviceDriver>(new DeviceDriver(vkp, instance, device, m_context.getUsedApiVersion(),
+                                                                 m_context.getTestContext().getCommandLine()));
+        const DeviceInterface &vk = *driver;
+
+        auto queue           = getDeviceQueue(*driver, device, queueFamilyIndex, 0u);
+        auto customallocator = de::MovePtr<Allocator>(new SimpleAllocator(
+            *driver, device, getPhysicalDeviceMemoryProperties(vki, m_context.getPhysicalDevice())));
+        auto &allocator      = *customallocator;
+
+        // Customize the test based on buffer type
+
+        const VkBufferUsageFlags inputBufferUsageFlags =
+            (m_bufferType == BUFFER_TYPE_UNIFORM ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT :
+                                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        const VkDescriptorType inputBufferDescriptorType =
+            (m_bufferType == BUFFER_TYPE_UNIFORM ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER :
+                                                   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+        const uint32_t randomSeed = (m_bufferType == BUFFER_TYPE_UNIFORM ? 0x111223f : 0x124fef);
+
+        // Create an input buffer
+
+        const BufferWithMemory inputBuffer(vk, device, allocator,
+                                           makeBufferCreateInfo(bufferSizeBytes, inputBufferUsageFlags),
+                                           MemoryRequirement::HostVisible | MemoryRequirement::Cached);
+
+        // Fill the input buffer with data
+        {
+            de::Random rnd(randomSeed);
+            const Allocation &inputBufferAllocation = inputBuffer.getAllocation();
+            tcu::UVec4 *bufferPtr                   = static_cast<tcu::UVec4 *>(inputBufferAllocation.getHostPtr());
+            for (uint32_t i = 0; i < m_numValues; ++i)
+                bufferPtr[i].x() = rnd.getUint32();
+
+            flushAlloc(vk, device, inputBufferAllocation);
+        }
+
+        const Unique<VkCommandPool> cmdPool(makeCommandPool(vk, device, queueFamilyIndex));
+        const Unique<VkCommandBuffer> cmdBuffer(
+            allocateCommandBuffer(vk, device, *cmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY));
+
+        // Create an output buffer
+
+        const BufferWithMemory outputBuffer(
+            vk, device, allocator,
+            makeBufferCreateInfo(bufferSizeBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+            m_deviceLocal ? MemoryRequirement::Local : (MemoryRequirement::HostVisible | MemoryRequirement::Cached));
+        beginCommandBuffer(vk, *cmdBuffer);
+        vk.cmdFillBuffer(*cmdBuffer, *outputBuffer, 0, bufferSizeBytes, 0xBEBEBEBE);
+        endCommandBuffer(vk, *cmdBuffer);
+
+        // Wait for completion
+        submitCommandsAndWait(vk, device, queue, *cmdBuffer);
+
+        const BufferWithMemory readbackBuffer(vk, device, allocator,
+                                              makeBufferCreateInfo(bufferSizeBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+                                              MemoryRequirement::HostVisible | MemoryRequirement::Cached);
+        const Allocation &readbackBufferAllocation = readbackBuffer.getAllocation();
+
+        // Create descriptor set
+
+        const Unique<VkDescriptorSetLayout> descriptorSetLayout(
+            DescriptorSetLayoutBuilder()
+                .addSingleBinding(inputBufferDescriptorType, VK_SHADER_STAGE_COMPUTE_BIT)
+                .addSingleBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
+                .build(vk, device));
+
+        const Unique<VkDescriptorPool> descriptorPool(
+            DescriptorPoolBuilder()
+                .addType(inputBufferDescriptorType)
+                .addType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                .build(vk, device, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, 1u));
+
+        const Unique<VkDescriptorSet> descriptorSet(
+            makeDescriptorSet(vk, device, *descriptorPool, *descriptorSetLayout));
+
+        VkDeviceSize inputRange  = m_doBoundsCheck ? bufferSizeBytes * 3 / 4 : VK_WHOLE_SIZE;
+        VkDeviceSize outputRange = m_doBoundsCheck ? bufferSizeBytes * 7 / 8 : VK_WHOLE_SIZE;
+
+        const VkDescriptorBufferInfo inputBufferDescriptorInfo =
+            makeDescriptorBufferInfo(*inputBuffer, 0ull, inputRange);
+        const VkDescriptorBufferInfo outputBufferDescriptorInfo =
+            makeDescriptorBufferInfo(*outputBuffer, 0ull, outputRange);
+        DescriptorSetUpdateBuilder()
+            .writeSingle(*descriptorSet, DescriptorSetUpdateBuilder::Location::binding(0u), inputBufferDescriptorType,
+                         &inputBufferDescriptorInfo)
+            .writeSingle(*descriptorSet, DescriptorSetUpdateBuilder::Location::binding(1u),
+                         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &outputBufferDescriptorInfo)
+            .update(vk, device);
+
+        // Perform the computation
+
+        ComputePipelineWrapper pipeline(vk, device, m_computePipelineConstructionType,
+                                        m_context.getBinaryCollection().get("comp"));
+        pipeline.setDescriptorSetLayout(descriptorSetLayout.get());
+#ifndef CTS_USES_VULKANSC
+        if (bufferSizeBytes > (uint64_t{1} << 32) && !m_use64bExecutionMode)
+        {
+            pipeline.setPipelineCreateFlags2(VK_PIPELINE_CREATE_2_64_BIT_INDEXING_BIT_EXT);
+        }
+#endif
+        DE_UNREF(m_use64bExecutionMode);
+        pipeline.buildPipeline();
+
+        const VkBufferMemoryBarrier hostWriteBarrier = makeBufferMemoryBarrier(
+            VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, *inputBuffer, 0ull, bufferSizeBytes);
+
+        const VkBufferMemoryBarrier shaderWriteBarrier = makeBufferMemoryBarrier(
+            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, *outputBuffer, 0ull, bufferSizeBytes);
+
+        const VkBufferMemoryBarrier transferWriteBarrier = makeBufferMemoryBarrier(
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, *readbackBuffer, 0ull, bufferSizeBytes);
+
+        // Start recording commands
+
+        beginCommandBuffer(vk, *cmdBuffer);
+
+        pipeline.bind(*cmdBuffer);
+        vk.cmdBindDescriptorSets(*cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.getPipelineLayout(), 0u, 1u,
+                                 &descriptorSet.get(), 0u, nullptr);
+
+        vk.cmdPipelineBarrier(*cmdBuffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                              (VkDependencyFlags)0, 0, nullptr, 1, &hostWriteBarrier, 0, nullptr);
+        vk.cmdDispatch(*cmdBuffer, m_workSize.x(), m_workSize.y(), m_workSize.z());
+        vk.cmdPipelineBarrier(*cmdBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                              (VkDependencyFlags)0, 0, nullptr, 1, &shaderWriteBarrier, 0, nullptr);
+
+        endCommandBuffer(vk, *cmdBuffer);
+
+        // Wait for completion
+
+        submitCommandsAndWait(vk, device, queue, *cmdBuffer);
+
+        // Validate the results
+        const Allocation &outputBufferAllocation = outputBuffer.getAllocation();
+
+        if (m_deviceLocal)
+        {
+            VkBufferCopy copy{0, 0, bufferSizeBytes};
+            beginCommandBuffer(vk, *cmdBuffer);
+
+            vk.cmdCopyBuffer(*cmdBuffer, *outputBuffer, *readbackBuffer, 1, &copy);
+
+            vk.cmdPipelineBarrier(*cmdBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                  (VkDependencyFlags)0, 0, nullptr, 1, &transferWriteBarrier, 0, nullptr);
+
+            endCommandBuffer(vk, *cmdBuffer);
+
+            // Wait for completion
+            submitCommandsAndWait(vk, device, queue, *cmdBuffer);
+
+            invalidateAlloc(vk, device, readbackBufferAllocation);
+        }
+        else
+        {
+            invalidateAlloc(vk, device, outputBufferAllocation);
+        }
+
+        const tcu::UVec4 *bufferPtr = static_cast<tcu::UVec4 *>(m_deviceLocal ? readbackBufferAllocation.getHostPtr() :
+                                                                                outputBufferAllocation.getHostPtr());
+        const tcu::UVec4 *refBufferPtr = static_cast<tcu::UVec4 *>(inputBuffer.getAllocation().getHostPtr());
+
+        for (uint32_t ndx = 0; ndx < m_numValues; ++ndx)
+        {
+            bool inputInRange  = ndx * sizeof(tcu::UVec4) < inputRange;
+            bool outputInRange = ndx * sizeof(tcu::UVec4) < outputRange;
+            const uint32_t res = bufferPtr[ndx].x();
+            const uint32_t ref = outputInRange ? ~(inputInRange ? refBufferPtr[ndx].x() : 0) : 0xBEBEBEBE;
+
+            if (res != ref)
+            {
+                std::ostringstream msg;
+                msg << "Comparison failed for Output.values[" << ndx << "]";
+                return tcu::TestStatus::fail(msg.str());
+            }
+        }
+        return tcu::TestStatus::pass("Compute succeeded");
     }
-    return tcu::TestStatus::pass("Compute succeeded");
+    catch (const vk::OutOfMemoryError &)
+    {
+        if (bufferSizeBytes >= (1ULL << 32))
+        {
+            TCU_THROW(NotSupportedError, "Out of memory");
+        }
+        throw;
+    }
 }
 
 class InvertSSBOInPlaceTest : public vkt::TestCase
@@ -1419,15 +1631,13 @@ private:
 class InvertSSBOInPlaceTestInstance : public vkt::TestInstance
 {
 public:
-    InvertSSBOInPlaceTestInstance(Context &context, const uint32_t numValues, const tcu::IVec3 &localSize,
-                                  const tcu::IVec3 &workSize,
+    InvertSSBOInPlaceTestInstance(Context &context, const uint32_t numValues, const tcu::IVec3 &workSize,
                                   const vk::ComputePipelineConstructionType computePipelineConstructionType);
 
     tcu::TestStatus iterate(void);
 
 private:
     const uint32_t m_numValues;
-    const tcu::IVec3 m_localSize;
     const tcu::IVec3 m_workSize;
     vk::ComputePipelineConstructionType m_computePipelineConstructionType;
 };
@@ -1477,16 +1687,14 @@ void InvertSSBOInPlaceTest::initPrograms(SourceCollections &sourceCollections) c
 
 TestInstance *InvertSSBOInPlaceTest::createInstance(Context &context) const
 {
-    return new InvertSSBOInPlaceTestInstance(context, m_numValues, m_localSize, m_workSize,
-                                             m_computePipelineConstructionType);
+    return new InvertSSBOInPlaceTestInstance(context, m_numValues, m_workSize, m_computePipelineConstructionType);
 }
 
 InvertSSBOInPlaceTestInstance::InvertSSBOInPlaceTestInstance(
-    Context &context, const uint32_t numValues, const tcu::IVec3 &localSize, const tcu::IVec3 &workSize,
+    Context &context, const uint32_t numValues, const tcu::IVec3 &workSize,
     const vk::ComputePipelineConstructionType computePipelineConstructionType)
     : TestInstance(context)
     , m_numValues(numValues)
-    , m_localSize(localSize)
     , m_workSize(workSize)
     , m_computePipelineConstructionType(computePipelineConstructionType)
 {
@@ -1623,15 +1831,13 @@ private:
 class WriteToMultipleSSBOTestInstance : public vkt::TestInstance
 {
 public:
-    WriteToMultipleSSBOTestInstance(Context &context, const uint32_t numValues, const tcu::IVec3 &localSize,
-                                    const tcu::IVec3 &workSize,
+    WriteToMultipleSSBOTestInstance(Context &context, const uint32_t numValues, const tcu::IVec3 &workSize,
                                     const vk::ComputePipelineConstructionType computePipelineConstructionType);
 
     tcu::TestStatus iterate(void);
 
 private:
     const uint32_t m_numValues;
-    const tcu::IVec3 m_localSize;
     const tcu::IVec3 m_workSize;
     vk::ComputePipelineConstructionType m_computePipelineConstructionType;
 };
@@ -1694,16 +1900,14 @@ void WriteToMultipleSSBOTest::initPrograms(SourceCollections &sourceCollections)
 
 TestInstance *WriteToMultipleSSBOTest::createInstance(Context &context) const
 {
-    return new WriteToMultipleSSBOTestInstance(context, m_numValues, m_localSize, m_workSize,
-                                               m_computePipelineConstructionType);
+    return new WriteToMultipleSSBOTestInstance(context, m_numValues, m_workSize, m_computePipelineConstructionType);
 }
 
 WriteToMultipleSSBOTestInstance::WriteToMultipleSSBOTestInstance(
-    Context &context, const uint32_t numValues, const tcu::IVec3 &localSize, const tcu::IVec3 &workSize,
+    Context &context, const uint32_t numValues, const tcu::IVec3 &workSize,
     const vk::ComputePipelineConstructionType computePipelineConstructionType)
     : TestInstance(context)
     , m_numValues(numValues)
-    , m_localSize(localSize)
     , m_workSize(workSize)
     , m_computePipelineConstructionType(computePipelineConstructionType)
 {
@@ -1822,6 +2026,201 @@ tcu::TestStatus WriteToMultipleSSBOTestInstance::iterate(void)
             }
         }
     }
+    return tcu::TestStatus::pass("Compute succeeded");
+}
+
+class ReadUnboundSSBOTest : public vkt::TestCase
+{
+public:
+    ReadUnboundSSBOTest(tcu::TestContext &testCtx, const std::string &name,
+                        const vk::ComputePipelineConstructionType computePipelineConstructionType);
+
+    virtual void checkSupport(Context &context) const;
+    void initPrograms(SourceCollections &sourceCollections) const;
+    TestInstance *createInstance(Context &context) const;
+
+private:
+    vk::ComputePipelineConstructionType m_computePipelineConstructionType;
+};
+
+class ReadUnboundSSBOTestInstance : public vkt::TestInstance
+{
+public:
+    ReadUnboundSSBOTestInstance(Context &context,
+                                const vk::ComputePipelineConstructionType computePipelineConstructionType);
+
+    tcu::TestStatus iterate(void);
+
+private:
+    vk::ComputePipelineConstructionType m_computePipelineConstructionType;
+};
+
+ReadUnboundSSBOTest::ReadUnboundSSBOTest(tcu::TestContext &testCtx, const std::string &name,
+                                         const vk::ComputePipelineConstructionType computePipelineConstructionType)
+    : TestCase(testCtx, name)
+    , m_computePipelineConstructionType(computePipelineConstructionType)
+{
+}
+
+void ReadUnboundSSBOTest::checkSupport(Context &context) const
+{
+    checkShaderObjectRequirements(context.getInstanceInterface(), context.getPhysicalDevice(),
+                                  m_computePipelineConstructionType);
+}
+
+void ReadUnboundSSBOTest::initPrograms(SourceCollections &sourceCollections) const
+{
+    std::ostringstream src;
+    src << glu::getGLSLVersionDeclaration(glu::GLSL_VERSION_450) << "\n"
+        << "layout (set = 0, binding = 0) buffer SSBO_0 {\n"
+        << "  uint x; \n" // A single unsigned integer stored in an SSBO
+        << "} ssbo0;\n"
+        << "\n"
+        << "layout(set = 0, binding = 1, std430) buffer SSBO_1 {\n"
+        << "  vec4 data;\n"
+        << "  uint not_set[];\n"
+        << "} ssbo1;\n"
+        << "\n"
+        << "void main() {\n"
+        << "  ssbo0.x = 23;\n" // Set to any arbitrary non-zero number
+        << "  ssbo0.x = ssbo1.not_set.length();\n"
+        << "  ssbo1.data *= 2.0;\n"
+        << "}\n";
+
+    sourceCollections.glslSources.add("comp") << glu::ComputeSource(src.str());
+}
+
+TestInstance *ReadUnboundSSBOTest::createInstance(Context &context) const
+{
+    return new ReadUnboundSSBOTestInstance(context, m_computePipelineConstructionType);
+}
+
+ReadUnboundSSBOTestInstance::ReadUnboundSSBOTestInstance(
+    Context &context, const vk::ComputePipelineConstructionType computePipelineConstructionType)
+    : TestInstance(context)
+    , m_computePipelineConstructionType(computePipelineConstructionType)
+{
+}
+
+tcu::TestStatus ReadUnboundSSBOTestInstance::iterate(void)
+{
+    const DeviceInterface &vk       = m_context.getDeviceInterface();
+    const VkDevice device           = m_context.getDevice();
+    const VkQueue queue             = m_context.getUniversalQueue();
+    const uint32_t queueFamilyIndex = m_context.getUniversalQueueFamilyIndex();
+    Allocator &allocator            = m_context.getDefaultAllocator();
+
+    // Create an output buffer
+    const VkDeviceSize bufferSizeBytes = static_cast<VkDeviceSize>(sizeof(uint32_t)); // 4 bytes
+    const BufferWithMemory buffer0(vk, device, allocator,
+                                   makeBufferCreateInfo(bufferSizeBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
+                                   MemoryRequirement::HostVisible);
+
+    // Create second buffer partially unbound
+    const VkDeviceSize bufferSizeBytes1 = static_cast<VkDeviceSize>(sizeof(tcu::Vec4)); // 16 bytes for vec4
+    const BufferWithMemory buffer1(vk, device, allocator,
+                                   makeBufferCreateInfo(bufferSizeBytes1, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT),
+                                   MemoryRequirement::HostVisible);
+
+    // Writing to buffer1
+    const Allocation &buffer1Allocation = buffer1.getAllocation();
+    void *dataPtr                       = buffer1Allocation.getHostPtr();
+    float *boundArrayValues             = static_cast<float *>(dataPtr);
+
+    // Random values for data
+    boundArrayValues[0] = 4.0f;
+    boundArrayValues[1] = 3.0f;
+    boundArrayValues[2] = 2.0f;
+    boundArrayValues[3] = 1.0f;
+
+    flushAlloc(vk, device, buffer1Allocation);
+
+    // Create descriptor set
+    const Unique<VkDescriptorSetLayout> descriptorSetLayout(
+        DescriptorSetLayoutBuilder()
+            .addSingleBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
+            .addSingleBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
+            .build(vk, device));
+
+    const Unique<VkDescriptorPool> descriptorPool(
+        DescriptorPoolBuilder()
+            .addType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2u)
+            .build(vk, device, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, 1u));
+
+    const Unique<VkDescriptorSet> descriptorSet(makeDescriptorSet(vk, device, *descriptorPool, *descriptorSetLayout));
+
+    const VkDescriptorBufferInfo buffer0DescriptorInfo = makeDescriptorBufferInfo(*buffer0, 0ull, bufferSizeBytes);
+    const VkDescriptorBufferInfo buffer1DescriptorInfo = makeDescriptorBufferInfo(*buffer1, 0ull, bufferSizeBytes1);
+
+    DescriptorSetUpdateBuilder()
+        .writeSingle(*descriptorSet, DescriptorSetUpdateBuilder::Location::binding(0u),
+                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &buffer0DescriptorInfo)
+        .writeSingle(*descriptorSet, DescriptorSetUpdateBuilder::Location::binding(1u),
+                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &buffer1DescriptorInfo)
+        .update(vk, device);
+
+    // Perform the computation
+    ComputePipelineWrapper pipeline(vk, device, m_computePipelineConstructionType,
+                                    m_context.getBinaryCollection().get("comp"));
+    pipeline.setDescriptorSetLayout(descriptorSetLayout.get());
+    pipeline.buildPipeline();
+
+    const VkBufferMemoryBarrier shaderWriteBarriers[] = {
+        makeBufferMemoryBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, *buffer0, 0ull, bufferSizeBytes)};
+
+    const Unique<VkCommandPool> cmdPool(makeCommandPool(vk, device, queueFamilyIndex));
+    const Unique<VkCommandBuffer> cmdBuffer(
+        allocateCommandBuffer(vk, device, *cmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY));
+
+    // Start recording commands
+    beginCommandBuffer(vk, *cmdBuffer);
+
+    pipeline.bind(*cmdBuffer);
+    vk.cmdBindDescriptorSets(*cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.getPipelineLayout(), 0u, 1u,
+                             &descriptorSet.get(), 0u, nullptr);
+
+    const uint32_t groupCountXYZ = 1u;
+    vk.cmdDispatch(*cmdBuffer, groupCountXYZ, groupCountXYZ, groupCountXYZ);
+    vk.cmdPipelineBarrier(*cmdBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                          (VkDependencyFlags)0, 0, nullptr, DE_LENGTH_OF_ARRAY(shaderWriteBarriers),
+                          shaderWriteBarriers, 0, nullptr);
+
+    endCommandBuffer(vk, *cmdBuffer);
+
+    // Wait for completion
+    submitCommandsAndWait(vk, device, queue, *cmdBuffer);
+
+    // Validate the results for SSBO0
+    {
+        const Allocation &buffer0Allocation = buffer0.getAllocation();
+        invalidateAlloc(vk, device, buffer0Allocation);
+        const uint32_t *buffer0Ptr = static_cast<uint32_t *>(buffer0Allocation.getHostPtr());
+
+        const uint32_t res = buffer0Ptr[0];
+
+        if (res != 0)
+        {
+            std::ostringstream msg;
+            msg << "Comparison failed for not_set.length(). Expected: 0, Got: " << res;
+            return tcu::TestStatus::fail(msg.str());
+        }
+    }
+
+    // Validate the results for SSBO1
+    {
+        const Allocation &buffer1OutputAllocation = buffer1.getAllocation();
+        invalidateAlloc(vk, device, buffer1OutputAllocation);
+
+        const float *outputValues = static_cast<const float *>(buffer1OutputAllocation.getHostPtr());
+
+        // Compare output values. They should be * 2 times the input if test is working correctly
+        if (!((outputValues[0] == 8.0f) && (outputValues[1] == 6.0f) && (outputValues[2] == 4.0f) &&
+              (outputValues[3] == 2.0f)))
+        {
+            return tcu::TestStatus::fail("Comparison failed for data values.");
+        }
+    }
+
     return tcu::TestStatus::pass("Compute succeeded");
 }
 
@@ -2954,11 +3353,9 @@ tcu::TestStatus DispatchBaseTestInstance::iterate(void)
     pipeline.setPipelineCreateFlags(VK_PIPELINE_CREATE_DISPATCH_BASE);
 
 #ifndef CTS_USES_VULKANSC
-    VkPipelineCreateFlags2CreateInfoKHR pipelineFlags2CreateInfo = initVulkanStructure();
     if (m_useMaintenance5)
     {
-        pipelineFlags2CreateInfo.flags = VK_PIPELINE_CREATE_2_DISPATCH_BASE_BIT_KHR;
-        pipeline.setPipelineCreatePNext(&pipelineFlags2CreateInfo);
+        pipeline.setPipelineCreateFlags2(VK_PIPELINE_CREATE_2_DISPATCH_BASE_BIT_KHR);
         pipeline.setPipelineCreateFlags(0);
     }
 #else
@@ -3048,6 +3445,219 @@ tcu::TestStatus DispatchBaseTestInstance::iterate(void)
     return tcu::TestStatus::pass("Compute succeeded");
 }
 
+class SequentialDispatchTest : public vkt::TestCase
+{
+public:
+    SequentialDispatchTest(tcu::TestContext &testCtx, const std::string &name,
+                           const vk::ComputePipelineConstructionType computePipelineConstructionType);
+    ~SequentialDispatchTest(void);
+
+    void checkSupport(Context &context) const;
+    void initPrograms(SourceCollections &sourceCollections) const;
+    TestInstance *createInstance(Context &context) const;
+
+private:
+    vk::ComputePipelineConstructionType m_computePipelineConstructionType;
+};
+
+class SequentialDispatchTestInstance : public vkt::TestInstance
+{
+public:
+    SequentialDispatchTestInstance(Context &context,
+                                   const vk::ComputePipelineConstructionType computePipelineConstructionType);
+    ~SequentialDispatchTestInstance(void);
+
+    tcu::TestStatus iterate(void);
+
+private:
+    vk::ComputePipelineConstructionType m_computePipelineConstructionType;
+};
+
+SequentialDispatchTest::SequentialDispatchTest(
+    tcu::TestContext &testCtx, const std::string &name,
+    const vk::ComputePipelineConstructionType computePipelineConstructionType)
+    : TestCase(testCtx, name)
+    , m_computePipelineConstructionType(computePipelineConstructionType)
+{
+}
+
+SequentialDispatchTest::~SequentialDispatchTest(void)
+{
+}
+
+void SequentialDispatchTest::checkSupport(Context &context) const
+{
+    checkShaderObjectRequirements(context.getInstanceInterface(), context.getPhysicalDevice(),
+                                  m_computePipelineConstructionType);
+}
+
+void SequentialDispatchTest::initPrograms(SourceCollections &sourceCollections) const
+{
+    std::ostringstream comp;
+
+    comp << glu::getGLSLVersionDeclaration(glu::GLSL_VERSION_450) << "\n"
+         << "layout (local_size_x = 1, local_size_y = 1, local_size_z = 1) in; \n"
+
+         // Use a storage buffer instead of a push constant
+         << "layout(std430, binding = 0) buffer CounterBuffer {\n"
+         << "  uint counter;\n"
+         << "};\n"
+
+         << "void main() {\n"
+         << "  atomicAdd(counter, 1);\n"
+         << "}\n";
+
+    sourceCollections.glslSources.add("comp") << glu::ComputeSource(comp.str());
+}
+
+TestInstance *SequentialDispatchTest::createInstance(Context &context) const
+{
+    return new SequentialDispatchTestInstance(context, m_computePipelineConstructionType);
+}
+
+SequentialDispatchTestInstance::SequentialDispatchTestInstance(
+    Context &context, const vk::ComputePipelineConstructionType computePipelineConstructionType)
+    : TestInstance(context)
+    , m_computePipelineConstructionType(computePipelineConstructionType)
+{
+}
+
+SequentialDispatchTestInstance::~SequentialDispatchTestInstance(void)
+{
+}
+
+tcu::TestStatus SequentialDispatchTestInstance::iterate(void)
+{
+    const DeviceInterface &vk       = m_context.getDeviceInterface();
+    const VkDevice device           = m_context.getDevice();
+    const VkQueue queue             = m_context.getUniversalQueue();
+    const uint32_t queueFamilyIndex = m_context.getUniversalQueueFamilyIndex();
+    Allocator &allocator            = m_context.getDefaultAllocator();
+
+    // Indirect dispatch buffer.
+    const VkDeviceSize bufferSizeBytes = sizeof(VkDispatchIndirectCommand);
+    const BufferWithMemory indirectDispatchBuffer(
+        vk, device, allocator, makeBufferCreateInfo(bufferSizeBytes, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT),
+        MemoryRequirement::HostVisible);
+
+    // Counter buffer to read count from shader.
+    const VkDeviceSize counterBufferSizeBytes = sizeof(uint32_t);
+    const BufferWithMemory counterBuffer(
+        vk, device, allocator,
+        makeBufferCreateInfo(counterBufferSizeBytes,
+                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+        MemoryRequirement::HostVisible);
+
+    // Fill the parameters in indirect dispatch buffer.
+    const Allocation &indirectDispatchBufferAllocation = indirectDispatchBuffer.getAllocation();
+    void *dataPtr                                      = indirectDispatchBufferAllocation.getHostPtr();
+    VkDispatchIndirectCommand *dispatchDataValues      = static_cast<VkDispatchIndirectCommand *>(dataPtr);
+
+    const uint32_t secondGroupCountX = 3u;
+    const uint32_t secondGroupCountY = 3u;
+    const uint32_t secondGroupCountZ = 1u;
+
+    dispatchDataValues->x = secondGroupCountX; // groupCountX
+    dispatchDataValues->y = secondGroupCountY; // groupCountY
+    dispatchDataValues->z = secondGroupCountZ; // groupCountZ
+
+    flushAlloc(vk, device, indirectDispatchBufferAllocation);
+
+    // Initialize the atomic counter to 0.
+    const Allocation &counterBufferAllocation = counterBuffer.getAllocation();
+    void *counterDataPtr                      = counterBufferAllocation.getHostPtr();
+    uint32_t *counterValue                    = static_cast<uint32_t *>(counterDataPtr);
+    *counterValue                             = 0u;
+
+    flushAlloc(vk, device, counterBufferAllocation);
+
+    // Create descriptor set
+    const Unique<VkDescriptorSetLayout> descriptorSetLayout(
+        DescriptorSetLayoutBuilder()
+            .addSingleBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT)
+            .build(vk, device));
+
+    const Unique<VkDescriptorPool> descriptorPool(
+        DescriptorPoolBuilder()
+            .addType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u)
+            .build(vk, device, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, 1u));
+
+    const Unique<VkDescriptorSet> descriptorSet(makeDescriptorSet(vk, device, *descriptorPool, *descriptorSetLayout));
+
+    const VkDescriptorBufferInfo bufferDescriptorInfo =
+        makeDescriptorBufferInfo(*counterBuffer, 0ull, counterBufferSizeBytes);
+
+    DescriptorSetUpdateBuilder()
+        .writeSingle(*descriptorSet, DescriptorSetUpdateBuilder::Location::binding(0u),
+                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &bufferDescriptorInfo)
+        .update(vk, device);
+
+    // Create compute pipeline.
+    ComputePipelineWrapper pipeline(vk, device, m_computePipelineConstructionType,
+                                    m_context.getBinaryCollection().get("comp"));
+    pipeline.setPipelineCreateFlags(VK_PIPELINE_CREATE_DISPATCH_BASE);
+    pipeline.setDescriptorSetLayout(descriptorSetLayout.get());
+    pipeline.buildPipeline();
+
+    const Unique<VkCommandPool> cmdPool(makeCommandPool(vk, device, queueFamilyIndex));
+    const Unique<VkCommandBuffer> cmdBuffer(
+        allocateCommandBuffer(vk, device, *cmdPool, VK_COMMAND_BUFFER_LEVEL_PRIMARY));
+
+    const VkBufferMemoryBarrier shaderWriteBarrier = makeBufferMemoryBarrier(
+        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, *counterBuffer, 0ull, counterBufferSizeBytes);
+
+    // Perform the computation.
+    beginCommandBuffer(vk, *cmdBuffer);
+
+    pipeline.bind(*cmdBuffer);
+
+    vk.cmdBindDescriptorSets(*cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.getPipelineLayout(), 0u, 1u,
+                             &descriptorSet.get(), 0u, nullptr);
+
+    // First issue the dispatch base command.
+    const uint32_t baseGroupX         = 2u;
+    const uint32_t baseGroupY         = 3u;
+    const uint32_t baseGroupZ         = 4u;
+    const uint32_t firstGroupCountXYZ = 1u;
+
+    vk.cmdDispatchBase(*cmdBuffer, baseGroupX, baseGroupY, baseGroupZ, firstGroupCountXYZ, firstGroupCountXYZ,
+                       firstGroupCountXYZ);
+
+    // Secondly, issue the dispatch indirect command.
+    {
+        const VkDeviceSize bufferOffset = 0; // Offset where dispatch data is stored
+        vk.cmdDispatchIndirect(*cmdBuffer, indirectDispatchBuffer.get(), bufferOffset);
+    }
+
+    vk.cmdPipelineBarrier(*cmdBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                          (VkDependencyFlags)0, 0, nullptr, 1u, &shaderWriteBarrier, 0, nullptr);
+
+    endCommandBuffer(vk, *cmdBuffer);
+
+    submitCommandsAndWait(vk, device, queue, *cmdBuffer);
+
+    // Read results
+    const Allocation &resultCounterBufferAllocation = counterBuffer.getAllocation();
+    invalidateAlloc(vk, device, resultCounterBufferAllocation);
+    void *resultCounterDataPtr   = resultCounterBufferAllocation.getHostPtr();
+    uint32_t *resultCounterValue = static_cast<uint32_t *>(resultCounterDataPtr);
+
+    // CmdDispatchBase invocations = 1x1x1 = 1
+    // CmdDispatchIndirect invocations = 3x3x1 = 9
+    // Total invocations = 10
+    const uint32_t expectedCounterValue = (firstGroupCountXYZ * firstGroupCountXYZ * firstGroupCountXYZ) +
+                                          (secondGroupCountX * secondGroupCountY * secondGroupCountZ);
+
+    if (resultCounterValue[0] != expectedCounterValue)
+    {
+        std::ostringstream msg;
+        msg << "Comparison failed for counter value. Got: " << resultCounterValue[0]
+            << ". Expected: " << expectedCounterValue;
+        return tcu::TestStatus::fail(msg.str());
+    }
+    return tcu::TestStatus::pass("Compute succeeded");
+}
+
 class DeviceIndexTest : public vkt::TestCase
 {
 public:
@@ -3070,14 +3680,12 @@ private:
 class DeviceIndexTestInstance : public ComputeTestInstance
 {
 public:
-    DeviceIndexTestInstance(Context &context, const uint32_t numValues, const tcu::IVec3 &localsize,
-                            const tcu::IVec3 &worksize,
+    DeviceIndexTestInstance(Context &context, const uint32_t numValues, const tcu::IVec3 &worksize,
                             const vk::ComputePipelineConstructionType computePipelineConstructionType);
     tcu::TestStatus iterate(void);
 
 private:
     const uint32_t m_numValues;
-    const tcu::IVec3 m_localSize;
     tcu::IVec3 m_workSize;
 };
 
@@ -3129,17 +3737,15 @@ void DeviceIndexTest::initPrograms(SourceCollections &sourceCollections) const
 
 TestInstance *DeviceIndexTest::createInstance(Context &context) const
 {
-    return new DeviceIndexTestInstance(context, m_numValues, m_localSize, m_workSize,
-                                       m_computePipelineConstructionType);
+    return new DeviceIndexTestInstance(context, m_numValues, m_workSize, m_computePipelineConstructionType);
 }
 
 DeviceIndexTestInstance::DeviceIndexTestInstance(
-    Context &context, const uint32_t numValues, const tcu::IVec3 &localsize, const tcu::IVec3 &worksize,
+    Context &context, const uint32_t numValues, const tcu::IVec3 &worksize,
     const vk::ComputePipelineConstructionType computePipelineConstructionType)
 
     : ComputeTestInstance(context, computePipelineConstructionType, false)
     , m_numValues(numValues)
-    , m_localSize(localsize)
     , m_workSize(worksize)
 {
 }
@@ -4691,6 +5297,8 @@ void ReplicatedCompositesTest::checkSupport(Context &context) const
 
 void ReplicatedCompositesTest::initPrograms(SourceCollections &sourceCollections) const
 {
+    const ShaderBuildOptions buildOptions(sourceCollections.usedVulkanVersion, SPIRV_VERSION_1_3, 0u);
+
     std::ostringstream src;
     src << "#version 460 core\n"
         << "#extension GL_EXT_scalar_block_layout : enable\n"
@@ -4893,7 +5501,7 @@ void ReplicatedCompositesTest::initPrograms(SourceCollections &sourceCollections
     }
     src << "}\n";
 
-    sourceCollections.glslSources.add("comp") << glu::ComputeSource(src.str());
+    sourceCollections.glslSources.add("comp") << glu::ComputeSource(src.str()) << buildOptions;
 }
 
 TestInstance *ReplicatedCompositesTest::createInstance(Context &context) const
@@ -5115,6 +5723,129 @@ tcu::TestStatus ReplicatedCompositesTestInstance::iterate(void)
 }
 #endif // ifndef CTS_USES_VULKANSC
 
+namespace UndefinedValues
+{
+
+void checkSupport(Context &context, vk::ComputePipelineConstructionType constructionType)
+{
+    checkShaderObjectRequirements(context.getInstanceInterface(), context.getPhysicalDevice(), constructionType);
+    context.contextSupports(VK_API_VERSION_1_2);
+}
+
+void createProgram(SourceCollections &dst, vk::ComputePipelineConstructionType)
+{
+    const ShaderBuildOptions buildOpts(dst.usedVulkanVersion, vk::SPIRV_VERSION_1_5, 0u, false);
+    std::ostringstream comp;
+    comp << "#version 450\n"
+         << "layout (local_size_x=1, local_size_y=1, local_size_z=1) in;\n"
+         << "\n"
+         << "struct Bar {\n"
+         << "    uint x;\n"
+         << "    uint y;\n"
+         << "    uint z[2];\n"
+         << "};\n"
+         << "\n"
+         << "layout(set = 0, binding = 0, std430) buffer foo {\n"
+         << "    uvec4 a;\n"
+         << "    Bar b;\n"
+         << "    uint c;\n"
+         << "};\n"
+         << "\n"
+         << "void main() {\n"
+         << "    Bar new_bar;\n"
+         << "    b = new_bar;\n"
+         << "    a = uvec4(1, 2, 3, 4);\n"
+         << "    c = 5;\n"
+         << "}\n";
+    dst.glslSources.add("comp") << glu::ComputeSource(comp.str()) << buildOpts;
+}
+
+// These must match the structures in the shader.
+struct Bar
+{
+    uint32_t x;
+    uint32_t y;
+    uint32_t z[2];
+};
+
+struct StorageBufferWithBar
+{
+    uint32_t a[4];
+    Bar b;
+    uint32_t c;
+};
+
+tcu::TestStatus createTest(Context &context, vk::ComputePipelineConstructionType constructionType)
+{
+    const auto ctx      = context.getContextCommonData();
+    const auto descType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    const auto stages   = VK_SHADER_STAGE_COMPUTE_BIT;
+
+    StorageBufferWithBar bufferData;
+    memset(&bufferData, 0, sizeof(bufferData));
+
+    const auto bufferSize = static_cast<VkDeviceSize>(sizeof(bufferData));
+    const auto bufferInfo = makeBufferCreateInfo(bufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    BufferWithMemory buffer(ctx.vkd, ctx.device, ctx.allocator, bufferInfo, MemoryRequirement::HostVisible);
+
+    DescriptorSetLayoutBuilder setLayoutBuilder;
+    setLayoutBuilder.addSingleBinding(descType, stages);
+    const auto setLayout = setLayoutBuilder.build(ctx.vkd, ctx.device);
+
+    DescriptorPoolBuilder poolBuilder;
+    poolBuilder.addType(descType);
+    const auto descriptorPool =
+        poolBuilder.build(ctx.vkd, ctx.device, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, 1u);
+    const auto descriptorSet = makeDescriptorSet(ctx.vkd, ctx.device, *descriptorPool, *setLayout);
+
+    DescriptorSetUpdateBuilder setUpdateBuilder;
+    const auto bufferDescInfo = makeDescriptorBufferInfo(*buffer, 0u, VK_WHOLE_SIZE);
+    setUpdateBuilder.writeSingle(*descriptorSet, DescriptorSetUpdateBuilder::Location::binding(0u), descType,
+                                 &bufferDescInfo);
+    setUpdateBuilder.update(ctx.vkd, ctx.device);
+
+    ComputePipelineWrapper pipeline(ctx.vkd, ctx.device, constructionType, context.getBinaryCollection().get("comp"));
+    pipeline.setDescriptorSetLayout(*setLayout);
+    pipeline.buildPipeline();
+    const auto pipelineLayout = pipeline.getPipelineLayout();
+
+    CommandPoolWithBuffer cmd(ctx.vkd, ctx.device, ctx.qfIndex);
+    const auto cmdBuffer = *cmd.cmdBuffer;
+
+    // Dispatch work and verify defined data.
+    beginCommandBuffer(ctx.vkd, cmdBuffer);
+    ctx.vkd.cmdBindDescriptorSets(cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0u, 1u,
+                                  &descriptorSet.get(), 0u, nullptr);
+    pipeline.bind(cmdBuffer);
+    ctx.vkd.cmdDispatch(cmdBuffer, 1u, 1u, 1u);
+    {
+        const auto barrier = makeMemoryBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+        cmdPipelineMemoryBarrier(ctx.vkd, cmdBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                 &barrier);
+    }
+    endCommandBuffer(ctx.vkd, cmdBuffer);
+    submitCommandsAndWait(ctx.vkd, ctx.device, ctx.queue, cmdBuffer);
+
+    auto &bufferAlloc = buffer.getAllocation();
+    void *bufferPtr   = bufferAlloc.getHostPtr();
+
+    invalidateAlloc(ctx.vkd, ctx.device, bufferAlloc);
+    memcpy(&bufferData, bufferPtr, sizeof(bufferData));
+
+    // These must match the shader.
+    const tcu::UVec4 resA(bufferData.a);
+    if (resA != tcu::UVec4(1u, 2u, 3u, 4u) || bufferData.c != 5u)
+    {
+        std::ostringstream msg;
+        msg << "Unexpected values in output structure: a=" << bufferData.a << " c=" << bufferData.c;
+        TCU_FAIL(msg.str());
+    }
+
+    return tcu::TestStatus::pass("Pass");
+}
+
+} // namespace UndefinedValues
+
 } // namespace
 
 tcu::TestCaseGroup *createBasicComputeShaderTests(tcu::TestContext &testCtx,
@@ -5182,6 +5913,10 @@ tcu::TestCaseGroup *createBasicComputeShaderTests(tcu::TestContext &testCtx,
                                                                              tcu::IVec3(1, 4, 2), tcu::IVec3(2, 2, 4),
                                                                              computePipelineConstructionType));
 
+    basicComputeTests->addChild(BufferToBufferInvertTest::CopyInvertSSBOCase(testCtx, "copy_ssbo_bounds", 512,
+                                                                             tcu::IVec3(1, 1, 1), tcu::IVec3(1, 1, 1),
+                                                                             computePipelineConstructionType, true));
+
     // Read and write same SSBO
     basicComputeTests->addChild(new InvertSSBOInPlaceTest(testCtx, "ssbo_rw_single_invocation", 256, true,
                                                           tcu::IVec3(1, 1, 1), tcu::IVec3(1, 1, 1),
@@ -5209,6 +5944,9 @@ tcu::TestCaseGroup *createBasicComputeShaderTests(tcu::TestContext &testCtx,
     basicComputeTests->addChild(new WriteToMultipleSSBOTest(testCtx, "write_multiple_unsized_arr_multiple_groups", 1024,
                                                             false, tcu::IVec3(1, 4, 2), tcu::IVec3(2, 2, 4),
                                                             computePipelineConstructionType));
+
+    // Read from SSBO thats not fully bound
+    basicComputeTests->addChild(new ReadUnboundSSBOTest(testCtx, "read_unbound_ssbo", computePipelineConstructionType));
 
     // SSBO local barrier usage
     basicComputeTests->addChild(new SSBOLocalBarrierTest(testCtx, "ssbo_local_barrier_single_invocation",
@@ -5312,6 +6050,8 @@ tcu::TestCaseGroup *createBasicComputeShaderTests(tcu::TestContext &testCtx,
             cts_amber::createAmberTestCase(testCtx, "write_ssbo_array", "", "compute", "write_ssbo_array.amber"));
         basicComputeTests->addChild(cts_amber::createAmberTestCase(testCtx, "atomic_barrier_sum_small", "", "compute",
                                                                    "atomic_barrier_sum_small.amber"));
+        basicComputeTests->addChild(cts_amber::createAmberTestCase(testCtx, "vec2_nclamp_nan_component", "", "compute",
+                                                                   "vec2_nclamp_nan_component.amber"));
         basicComputeTests->addChild(
             cts_amber::createAmberTestCase(testCtx, "branch_past_barrier", "", "compute", "branch_past_barrier.amber"));
         basicComputeTests->addChild(cts_amber::createAmberTestCase(
@@ -5341,7 +6081,44 @@ tcu::TestCaseGroup *createBasicComputeShaderTests(tcu::TestContext &testCtx,
     }
 #endif // ifndef CTS_USES_VULKANSC
 
+    // Shader that does nothing
+    addFunctionCaseWithPrograms(basicComputeTests.get(), "undefined_values", UndefinedValues::checkSupport,
+                                UndefinedValues::createProgram, UndefinedValues::createTest,
+                                computePipelineConstructionType);
+
+    basicComputeTests->addChild(
+        new SequentialDispatchTest(testCtx, "indirect_after_base_dispatch", computePipelineConstructionType));
+
     return basicComputeTests.release();
+}
+
+tcu::TestCaseGroup *create64bIndexingComputeShaderTests(
+    tcu::TestContext &testCtx, vk::ComputePipelineConstructionType computePipelineConstructionType)
+{
+    DE_UNREF(computePipelineConstructionType);
+    de::MovePtr<tcu::TestCaseGroup> indexing64b(new tcu::TestCaseGroup(testCtx, "64b_indexing"));
+    indexing64b->setUseFraction0(true);
+#ifndef CTS_USES_VULKANSC
+    // >4GB buffer (512M * 16B = 8GB).
+    uint32_t numElems64b = 512 * 1024 * 1024;
+    indexing64b->addChild(BufferToBufferInvertTest::CopyInvertSSBOCase(testCtx, "copy_ssbo_64b", numElems64b,
+                                                                       tcu::IVec3(1024, 1, 1), tcu::IVec3(1024, 1, 1),
+                                                                       computePipelineConstructionType));
+
+    indexing64b->addChild(BufferToBufferInvertTest::CopyInvertSSBOCase(testCtx, "copy_ssbo_64b_bounds", numElems64b,
+                                                                       tcu::IVec3(1024, 1, 1), tcu::IVec3(1024, 1, 1),
+                                                                       computePipelineConstructionType, true));
+
+    indexing64b->addChild(BufferToBufferInvertTest::CopyInvertSSBOCase(
+        testCtx, "copy_ssbo_64b_bounds_local", numElems64b, tcu::IVec3(1024, 1, 1), tcu::IVec3(1024, 1, 1),
+        computePipelineConstructionType, true, true));
+
+    indexing64b->addChild(BufferToBufferInvertTest::CopyInvertSSBOCase(
+        testCtx, "copy_ssbo_64b_execution_mode", numElems64b, tcu::IVec3(1024, 1, 1), tcu::IVec3(1024, 1, 1),
+        computePipelineConstructionType, false, false, true));
+#endif
+
+    return indexing64b.release();
 }
 
 tcu::TestCaseGroup *createBasicDeviceGroupComputeShaderTests(

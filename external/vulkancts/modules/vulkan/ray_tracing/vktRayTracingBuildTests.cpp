@@ -296,7 +296,10 @@ void RayTracingBuildTestInstance::createTopAccelerationStructure(VkCommandBuffer
     const VkDevice device      = m_context.getDevice();
     Allocator &allocator       = m_context.getDefaultAllocator();
 
-    tlas->createAndBuild(vkd, device, cmdBuffer, allocator);
+    AccelerationStructBufferProperties bufferProps;
+    bufferProps.props.residency = ResourceResidency::TRADITIONAL;
+
+    tlas->createAndBuild(vkd, device, cmdBuffer, allocator, bufferProps);
 }
 
 void RayTracingBuildTestInstance::initBottomAccelerationStructure(BlasPtr blas, bool useGpuBuild,
@@ -497,7 +500,20 @@ de::MovePtr<BufferWithMemory> RayTracingBuildTestInstance::runTest(bool useGpuBu
     BottomLevelAccelerationStructurePool blasPool;
 
     initBottomAccelerationStructures(blasPool, useGpuBuild, workerThreadsCount);
+
+    // Disable watchdog timeout prior to building BLAS with large geom on CPU to avoid timeouts on low clocked cpus
+    if ((watchDog != nullptr) && (useGpuBuild == false))
+    {
+        qpWatchDog_touchAndDisableIntervalTimeLimit(watchDog);
+    }
+
     blasPool.batchBuild(vkd, device, *cmdPool, queue, watchDog);
+
+    // Re-enable watchdog timeout
+    if ((watchDog != nullptr) && (useGpuBuild == false))
+    {
+        qpWatchDog_touchAndEnableIntervalTimeLimit(watchDog);
+    }
 
     beginCommandBuffer(vkd, *cmdBuffer, 0u);
     {
