@@ -266,11 +266,12 @@ public class DeqpTestRunner
             "Showing only the count of number of test cases ")
     private boolean mDeqpTestsCountOnly = false;
 
+    // TODO(b/584605061): Re-enable full caselist runs for GGI devices (ro.ggi.first_api_level set, within support window).
     @Option(
         name = "enable-deqp-outside-grf",
         description =
             "Feature flag to enable or disable deqp test runs outside of GRF")
-    private boolean mEnableDeqpOutsideGrf = true;
+    private boolean mEnableDeqpOutsideGrf = false;
 
     @Option(
         name = "enable-deqp-outside-grf-non-handheld",
