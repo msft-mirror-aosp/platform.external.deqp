@@ -1766,7 +1766,7 @@ public class DeqpTestRunnerTest extends TestCase {
         return (variant << 29) | (major << 22) | (minor << 12) | patch;
     }
 
-    private void runDeqpLevelTest(int deqpLevel, boolean isHandheld, boolean enableNonHandheld, boolean expectSuccess) throws Exception {
+    private void runDeqpLevelTest(int deqpLevel, boolean isHandheld, boolean enableDeqpOutsideGrf, boolean enableNonHandheld, boolean expectSuccess) throws Exception {
         // Define the target test and a future caselist file date (2026).
         final TestDescription testId = new TestDescription("dEQP-GLES3.info", "version");
         final String testTrie = "{dEQP-GLES3{info{version}}}";
@@ -1786,6 +1786,9 @@ public class DeqpTestRunnerTest extends TestCase {
         setter.setOptionValue("deqp-package", "dEQP-GLES3");
         setter.setOptionValue("deqp-gl-config-name", "rgba8888d24s8");
         setter.setOptionValue("deqp-caselist-file", caselistFile);
+        if (enableDeqpOutsideGrf) {
+            setter.setOptionValue("enable-deqp-outside-grf", "true");
+        }
         if (enableNonHandheld) {
             setter.setOptionValue("enable-deqp-outside-grf-non-handheld", "true");
         }
@@ -1831,49 +1834,64 @@ public class DeqpTestRunnerTest extends TestCase {
     }
 
     /**
-     * Tests that a handheld device with a dEQP level of 2025 or higher will unconditionally run tests
-     * from a future caselist.
-     * <p>
-     * This verifies the Google Requirements Freeze (GRF) override policy. Devices claiming a dEQP level
-     * of 2025 or higher should execute the test cases even if the
-     * provided caselist date (e.g., 2026) is newer than the device's claimed level, provided the device
-     * is considered "handheld" (has a touchscreen).
+     * Tests that a handheld device with a dEQP level of 2025 or higher skips tests from a future
+     * caselist by default when {@code enable-deqp-outside-grf} is not enabled.
      *
      * @throws Exception if an error occurs during mock setup or test execution
      */
-    public void testRun_deqpLevel2025UnconditionalHandheld() throws Exception {
+    public void testRun_deqpLevel2025DefaultOutsideGrfDisabledIgnored() throws Exception {
         final int deqpLevel2025 = calculateDeqpLevel(2025, 3, 1);
-        runDeqpLevelTest(deqpLevel2025, true /* handheld */, false /* enableNonHandheld */, true /* expectSuccess */);
+        runDeqpLevelTest(deqpLevel2025, true /* handheld */, false /* enableDeqpOutsideGrf */, false /* enableNonHandheld */, false /* expectSuccess */);
     }
 
     /**
-     * Tests that a non-handheld device with a dEQP level of 2025 or higher will unconditionally run tests
-     * from a future caselist when the {@code enable-deqp-non-handheld} option is enabled.
+     * Tests that a handheld device with a dEQP level of 2025 or higher runs tests from a future
+     * caselist when the {@code enable-deqp-outside-grf} option is enabled.
      * <p>
-     * This verifies that the GRF override policy (normally restricted to handheld devices) can be forced
-     * to apply to non-handheld devices (devices without a touchscreen) by setting the runner option
-     * {@code enable-deqp-non-handheld} to true.
+     * This verifies the Google Requirements Freeze (GRF) override policy. When
+     * {@code enable-deqp-outside-grf} is set to true, devices claiming a dEQP level of 2025 or
+     * higher should execute the test cases even if the provided caselist date (e.g., 2026) is
+     * newer than the device's claimed level, provided the device is considered "handheld" (has a
+     * touchscreen).
      *
      * @throws Exception if an error occurs during mock setup or test execution
      */
-    public void testRun_deqpLevel2025UnconditionalNonHandheld() throws Exception {
+    public void testRun_deqpLevel2025OutsideGrfEnabledHandheld() throws Exception {
         final int deqpLevel2025 = calculateDeqpLevel(2025, 3, 1);
-        runDeqpLevelTest(deqpLevel2025, false /* handheld */, true /* enableNonHandheld */, true /* expectSuccess */);
+        runDeqpLevelTest(deqpLevel2025, true /* handheld */, true /* enableDeqpOutsideGrf */, false /* enableNonHandheld */, true /* expectSuccess */);
     }
 
     /**
-     * Tests that a device with a dEQP level of 2024 or below correctly skips tests from a future caselist.
+     * Tests that a non-handheld device with a dEQP level of 2025 or higher runs tests from a
+     * future caselist when both {@code enable-deqp-outside-grf} and
+     * {@code enable-deqp-outside-grf-non-handheld} options are enabled.
      * <p>
-     * This verifies that the GRF override policy is *not* triggered for older devices. If a device claims
-     * a dEQP level (e.g., 2024) that is older than the requirement for the provided caselist date (e.g., 2025),
-     * and the device does not meet the 2025 GRF threshold, the tests should be bypassed and reported as ignored
-     * rather than being executed.
+     * This verifies that the GRF override policy (normally restricted to handheld devices) can be
+     * applied to non-handheld devices (devices without a touchscreen) by setting both
+     * {@code enable-deqp-outside-grf} and {@code enable-deqp-outside-grf-non-handheld} to true.
+     *
+     * @throws Exception if an error occurs during mock setup or test execution
+     */
+    public void testRun_deqpLevel2025OutsideGrfEnabledNonHandheld() throws Exception {
+        final int deqpLevel2025 = calculateDeqpLevel(2025, 3, 1);
+        runDeqpLevelTest(deqpLevel2025, false /* handheld */, true /* enableDeqpOutsideGrf */, true /* enableNonHandheld */, true /* expectSuccess */);
+    }
+
+    /**
+     * Tests that a device with a dEQP level of 2024 or below correctly skips tests from a future
+     * caselist even when {@code enable-deqp-outside-grf} is enabled.
+     * <p>
+     * This verifies that the GRF override policy is *not* triggered for older devices. If a device
+     * claims a dEQP level (e.g., 2024) that is older than the requirement for the provided
+     * caselist date (e.g., 2025), and the device does not meet the 2025 GRF threshold, the tests
+     * should be bypassed and reported as ignored even when {@code enable-deqp-outside-grf} is set
+     * to true.
      *
      * @throws Exception if an error occurs during mock setup or test execution
      */
     public void testRun_deqpLevel2024FutureCaselistIgnored() throws Exception {
         final int deqpLevel2024 = calculateDeqpLevel(2024, 3, 1);
-        runDeqpLevelTest(deqpLevel2024, true /* handheld */, false /* enableNonHandheld */, false /* expectSuccess */);
+        runDeqpLevelTest(deqpLevel2024, true /* handheld */, true /* enableDeqpOutsideGrf */, false /* enableNonHandheld */, false /* expectSuccess */);
     }
 
     private void runSpecificOptionsTest(String specificLevel, boolean countOnly, boolean expectMatch) throws Exception {
