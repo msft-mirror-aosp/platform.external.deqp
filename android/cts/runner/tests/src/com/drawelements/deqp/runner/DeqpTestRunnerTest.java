@@ -17,6 +17,7 @@ package com.drawelements.deqp.runner;
 
 import com.android.compatibility.common.tradefed.build.CompatibilityBuildHelper;
 import com.android.compatibility.common.tradefed.targetprep.IncrementalDeqpPreparer;
+import com.android.compatibility.common.util.FeatureUtil;
 import com.android.ddmlib.IDevice;
 import com.android.ddmlib.IShellOutputReceiver;
 import com.android.tradefed.build.IFolderBuildInfo;
@@ -1797,6 +1798,7 @@ public class DeqpTestRunnerTest extends TestCase {
 
         // Mock basic OpenGL ES version requirement.
         expectGlVersion(3, 0);
+        EasyMock.expect(mockDevice.getProperty("ro.ggi.first_api_level")).andReturn(null).anyTimes();
 
         String featureString = "feature:" + DeqpTestRunner.FEATURE_OPENGLES_DEQP_LEVEL + "=" + deqpLevel;
         if (isHandheld) {
@@ -1894,6 +1896,539 @@ public class DeqpTestRunnerTest extends TestCase {
         runDeqpLevelTest(deqpLevel2024, true /* handheld */, true /* enableDeqpOutsideGrf */, false /* enableNonHandheld */, false /* expectSuccess */);
     }
 
+    private static String buildVkJsonWithDriverInfo(String driverInfo) {
+        return "{\n"
+            + "  \"devices\" : [\n"
+            + "    {\n"
+            + "      \"VK_KHR_driver_properties\" : {\n"
+            + "        \"driverPropertiesKHR\" : {\n"
+            + "          \"driverInfo\" : \"" + driverInfo + "\"\n"
+            + "        }\n"
+            + "      },\n"
+            + "      \"driverProperties\" : {\n"
+            + "        \"driverInfo\" : \"" + driverInfo + "\"\n"
+            + "      }\n"
+            + "    }\n"
+            + "  ]\n"
+            + "}\n";
+    }
+
+    /**
+     * Mocks the device features checked by FeatureUtil.isHandheld(mockDevice).
+     *
+     * <p>Behavior:
+     * - nonHandheldFeature == null: all features return false (handheld device, GGI applies).
+     * - nonHandheldFeature set (e.g. LEANBACK_FEATURE, XR_API_FEATURE): only that feature
+     *   returns true (non-handheld device, exempt from GGI).
+     */
+    private void expectGgiHandheldFeatures(String nonHandheldFeature) throws Exception {
+        for (String feature : new String[] {
+            FeatureUtil.AUTOMOTIVE_FEATURE,
+            FeatureUtil.PC_FEATURE,
+            FeatureUtil.TV_FEATURE,
+            FeatureUtil.LEANBACK_FEATURE,
+            FeatureUtil.WATCH_FEATURE,
+            FeatureUtil.XR_API_FEATURE,
+        }) {
+            EasyMock.expect(mockDevice.hasFeature(feature))
+                .andReturn(feature.equals(nonHandheldFeature)).anyTimes();
+        }
+    }
+
+    private void runGgiDeqpLevelTest(String ggiFirstApiLevel, String boardFirstApiLevel,
+            String vendorApiLevel, boolean socEt, boolean handheld,
+            String osRelease, String vkJsonOutput, String ggiDriverInfoOption,
+            boolean enableGgiDeqpLevel, int caselistYear, boolean expectSuccess) throws Exception {
+        runGgiDeqpLevelTest(ggiFirstApiLevel, boardFirstApiLevel, vendorApiLevel, socEt,
+                            handheld ? null : FeatureUtil.LEANBACK_FEATURE,
+                            osRelease, null, vkJsonOutput, ggiDriverInfoOption, enableGgiDeqpLevel,
+                            caselistYear, expectSuccess);
+    }
+
+    private void runGgiDeqpLevelTest(String ggiFirstApiLevel, String boardFirstApiLevel,
+            String vendorApiLevel, boolean socEt, String nonHandheldFeature,
+            String osRelease, String osSdk, String vkJsonOutput, String ggiDriverInfoOption,
+            boolean enableGgiDeqpLevel, int caselistYear, boolean expectSuccess) throws Exception {
+        final TestDescription testId = new TestDescription("dEQP-GLES3.info", "version");
+        final String testTrie = "{dEQP-GLES3{info{version}}}";
+        final String caselistFile = "dEQP-GLES3-main-" + caselistYear + "-03-01.txt";
+        final String expectedInstrumentationOutput =
+            buildTestProcessOutput(Collections.singletonList(testId));
+        FileUtil.writeToFile(testId.getClassName() + "." + testId.getTestName() + "\n",
+                             new File(mTestsDir, caselistFile));
+
+        DeqpTestRunner deqpTest = new DeqpTestRunner();
+        OptionSetter setter = new OptionSetter(deqpTest);
+        setter.setOptionValue("deqp-package", "dEQP-GLES3");
+        setter.setOptionValue("deqp-gl-config-name", "rgba8888d24s8");
+        setter.setOptionValue("deqp-caselist-file", caselistFile);
+        if (!enableGgiDeqpLevel) {
+            setter.setOptionValue("enable-ggi-deqp-level", "false");
+        }
+        if (ggiDriverInfoOption != null) {
+            setter.setOptionValue("ggi-driver-info", ggiDriverInfoOption);
+        }
+        deqpTest.setAbi(ABI);
+        deqpTest.setBuildHelper(getMockBuildHelper(mTestsDir));
+
+        expectGlVersion(3, 0);
+        EasyMock.expect(mockDevice.getProperty("ro.ggi.first_api_level"))
+            .andReturn(ggiFirstApiLevel).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.board.first_api_level"))
+            .andReturn(boardFirstApiLevel).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.vendor.api_level"))
+            .andReturn(vendorApiLevel).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.soc.et"))
+            .andReturn(socEt ? "true" : null).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.build.version.release"))
+            .andReturn(osRelease).anyTimes();
+        if (osSdk != null) {
+            EasyMock.expect(mockDevice.getProperty("ro.build.version.sdk"))
+                .andReturn(osSdk).anyTimes();
+        }
+
+        // Derive the mocked claimed /vendor dEQP level from the board's launch year (YYYYMM ->
+        // YYYY-03-01), defaulting to 2025 when ro.board.first_api_level is unset (non-GRF).
+        final int claimedDeqpYear = (boardFirstApiLevel != null)
+            ? Integer.parseInt(boardFirstApiLevel) / 100
+            : 2025;
+        String featureString = "feature:" + DeqpTestRunner.FEATURE_OPENGLES_DEQP_LEVEL + "="
+            + calculateDeqpLevel(claimedDeqpYear, 3, 1);
+        expectGgiHandheldFeatures(nonHandheldFeature);
+        if (nonHandheldFeature == null) {
+            featureString = "feature:" + DeqpTestRunner.FEATURE_TOUCHSCREEN + "\n" + featureString;
+        } else {
+            featureString = "feature:" + nonHandheldFeature + "\n" + featureString;
+        }
+        EasyMock.expect(mockDevice.executeShellCommand("pm list features"))
+            .andReturn(featureString).anyTimes();
+        if (vkJsonOutput != null) {
+            EasyMock.expect(mockDevice.executeShellCommand("cmd gpu vkjson"))
+                .andReturn(vkJsonOutput).anyTimes();
+        }
+
+        if (expectSuccess) {
+            expectAngleSetupAndTeardown();
+            expectRenderConfigQuery(3, 0);
+            runInstrumentationLineAndAnswer(testTrie, getCommandLine(),
+                                            expectedInstrumentationOutput);
+        }
+        expectTestRunStarted(deqpTest, 1);
+        mockListener.testStarted(EasyMock.eq(testId));
+        EasyMock.expectLastCall().once();
+        if (!expectSuccess) {
+            mockListener.testIgnored(EasyMock.eq(testId));
+            EasyMock.expectLastCall().once();
+        }
+        mockListener.testEnded(EasyMock.eq(testId), EasyMock.<HashMap<String, Metric>>notNull());
+        EasyMock.expectLastCall().once();
+        expectTestRunEnded();
+        runAndVerifyTest(deqpTest);
+    }
+
+    /** Non-GGI 202704 device runs 2026 caselist via its claimed 2027-03-01 level. */
+    public void testRun_ggiDeqpLevel_nonGgiDeviceRunsUpToClaimedLevel() throws Exception {
+        runGgiDeqpLevelTest(null, "202704", "202704", false, true, "18",
+                            null, null, true, 2026, true);
+    }
+
+    /** Non-GGI 202704 device stays on frozen claimed 2027 level on A19; 2028 list ignored. */
+    public void testRun_ggiDeqpLevel_nonGgiDeviceUsesClaimedLevel() throws Exception {
+        runGgiDeqpLevelTest(null, "202704", "202704", false, true, "19",
+                            null, null, true, 2028, false);
+    }
+
+    /** Pre-A18 chipset (202604) is outside GGI scope even if ro.ggi.first_api_level is set. */
+    public void testRun_ggiDeqpLevel_preA18ChipsetNotInScope() throws Exception {
+        runGgiDeqpLevelTest("202704", "202604", "202604", false, true, "18",
+                            buildVkJsonWithDriverInfo("ggi-android18-2027-06-v1-acme"),
+                            null, true, 2027, false);
+    }
+
+    /** Pre-A18 chipset launched in 2025 (202504) is outside GGI scope. */
+    public void testRun_ggiDeqpLevel_2025ChipsetNotInScope() throws Exception {
+        runGgiDeqpLevelTest("202704", "202504", "202504", false, true, "18",
+                            buildVkJsonWithDriverInfo("ggi-android18-2027-06-v1-acme"),
+                            null, true, 2026, false);
+    }
+
+    /** A18 chipset declaring ro.ggi.first_api_level=202604 (Magni) is in GGI scope per Dec VSR. */
+    public void testRun_ggiDeqpLevel_202604GpuIpInScopeOnA18Chipset() throws Exception {
+        runGgiDeqpLevelTest("202604", "202704", "202704", false, true, "19",
+                            buildVkJsonWithDriverInfo("ggi-android19-2028-06-v1-acme"),
+                            null, true, 2028, true);
+    }
+
+    /** GRF-renewed chipset (ro.vendor.api_level=202704) without ro.ggi.first_api_level is outside GGI. */
+    public void testRun_ggiDeqpLevel_grfRenewedPreA18GpuIpNotInScope() throws Exception {
+        runGgiDeqpLevelTest(null, "202504", "202704", false, true, "18",
+                            null, null, true, 2026, false);
+    }
+
+    /** SDK-form ro.ggi.first_api_level (e.g. 37) is rejected by strict YYYY04 validation. */
+    public void testRun_ggiDeqpLevel_sdkFormGgiFirstApiLevelIgnored() throws Exception {
+        runGgiDeqpLevelTest("37", "202704", "202704", false, true, "19",
+                            null, null, true, 2028, false);
+    }
+
+    /** Non-04 month in ro.ggi.first_api_level (e.g. 202603) is rejected by strict YYYY04 check. */
+    public void testRun_ggiDeqpLevel_invalidMonthGgiFirstApiLevelIgnored() throws Exception {
+        runGgiDeqpLevelTest("202603", "202704", "202704", false, true, "19",
+                            null, null, true, 2028, false);
+    }
+
+    /** Pre-202404 ro.ggi.first_api_level (e.g. 202304) is rejected as below minimum YYYYMM level. */
+    public void testRun_ggiDeqpLevel_belowMinVendorGgiFirstApiLevelIgnored() throws Exception {
+        runGgiDeqpLevelTest("202304", "202704", "202704", false, true, "19",
+                            null, null, true, 2028, false);
+    }
+
+    /** Essential Tier chipset (ro.soc.et=true) is exempt from GGI; claimed level applies. */
+    public void testRun_ggiDeqpLevel_essentialTierExempt() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", true, true, "19",
+                            buildVkJsonWithDriverInfo("ggi-android19-2028-06-v1-acme"),
+                            null, true, 2028, false);
+    }
+
+    /** Non-handheld device (e.g. TV) is exempt from GGI; claimed level applies. */
+    public void testRun_ggiDeqpLevel_nonHandheldExempt() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, false, "19",
+                            buildVkJsonWithDriverInfo("ggi-android19-2028-06-v1-acme"),
+                            null, true, 2028, false);
+    }
+
+    /** XR headset (android.software.xr.api.spatial) is exempt from GGI via FeatureUtil.isHandheld. */
+    public void testRun_ggiDeqpLevel_xrHeadsetExempt() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, FeatureUtil.XR_API_FEATURE,
+                            "19", null, buildVkJsonWithDriverInfo("ggi-android19-2028-06-v1-acme"),
+                            null, true, 2028, false);
+    }
+
+    /** Non-GRF A18 chipset (ro.board.first_api_level unset, ro.vendor.api_level=202704) is GGI. */
+    public void testRun_ggiDeqpLevel_nonGrfA18ChipsetInScope() throws Exception {
+        runGgiDeqpLevelTest("202704", null, "202704", false, true, "18",
+                            buildVkJsonWithDriverInfo("ggi-android18-2027-06-v1-acme"),
+                            null, true, 2027, true);
+    }
+
+    /** Pre-release codename ro.build.version.release falls back to ro.build.version.sdk. */
+    public void testRun_ggiDeqpLevel_codenameOsReleaseFallsBackToSdk() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, /* nonHandheldFeature= */ null,
+                            "FutureCodename", "40",
+                            buildVkJsonWithDriverInfo("ggi-android18-2027-06-v1-acme"),
+                            null, true, 2028, true);
+    }
+
+    /** Disabling enable-ggi-deqp-level falls back to the claimed /vendor level. */
+    public void testRun_ggiDeqpLevel_disabledFlagFallsBackToClaimedLevel() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "19",
+                            null, "ggi-android19-2028-06-v1-acme", false, 2028, false);
+    }
+
+    /** A18 launch with an N (android18) driver parses 'cmd gpu vkjson' and runs A18 baseline. */
+    public void testRun_ggiDeqpLevel_a18LaunchDriverNRunsA18Baseline() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "18",
+                            buildVkJsonWithDriverInfo("ggi-android18-2027-06-v1-acme"),
+                            null, true, 2027, true);
+    }
+
+    /** A18 launch with an N-1 (android17) driver is floored to GGI launch release (A18). */
+    public void testRun_ggiDeqpLevel_a18LaunchDriverNMinus1FlooredToLaunchRelease() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "18",
+                            buildVkJsonWithDriverInfo("ggi-android17-2026-06-v1-acme"),
+                            null, true, 2027, true);
+    }
+
+    /** A19 upgrade with an N-1 (android18) driver: 2028 (A19) baseline is not required. */
+    public void testRun_ggiDeqpLevel_a19UpgradeDriverNMinus1Allowed() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "19",
+                            buildVkJsonWithDriverInfo("ggi-android18-2027-06-v1-acme"),
+                            null, true, 2028, false);
+    }
+
+    /** A19 upgrade with an N (android19) driver: runs the 2028 (A19) baseline. */
+    public void testRun_ggiDeqpLevel_a19UpgradeDriverNRunsA19Baseline() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "19",
+                            buildVkJsonWithDriverInfo("ggi-android19-2028-06-v1-acme"),
+                            null, true, 2028, true);
+    }
+
+    /** A20 upgrade with an N-1 (android19) driver: 2029 (A20) baseline is not required. */
+    public void testRun_ggiDeqpLevel_a20UpgradeDriverNMinus1Allowed() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "20",
+                            buildVkJsonWithDriverInfo("ggi-android19-2028-06-v1-acme"),
+                            null, true, 2029, false);
+    }
+
+    /** A20 upgrade with an N-2 (android18) driver: floored to OS-1 (A19 -> 2028-03-01). */
+    public void testRun_ggiDeqpLevel_a20UpgradeDriverNMinus2FlooredToNMinus1() throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "20",
+                            buildVkJsonWithDriverInfo("ggi-android18-2027-06-v1-acme"),
+                            null, true, 2028, true);
+    }
+
+    /** Beyond support window (OS=22 > 18+3) with launch+3 driver: 2031 is not required. */
+    public void testRun_ggiDeqpLevel_beyondSupportWindowDriverLaunchPlus3StaysAtLaunchPlus3()
+            throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "22",
+                            buildVkJsonWithDriverInfo("ggi-android21-2030-06-v1-acme"),
+                            null, true, 2031, false);
+    }
+
+    /** Far beyond support window (OS=23) with launch+3 driver: runs frozen 2030 baseline. */
+    public void testRun_ggiDeqpLevel_farBeyondSupportWindowDriverLaunchPlus3RunsLaunchPlus3()
+            throws Exception {
+        runGgiDeqpLevelTest("202704", "202704", "202704", false, true, "23",
+                            buildVkJsonWithDriverInfo("ggi-android21-2030-06-v1-acme"),
+                            null, true, 2030, true);
+    }
+
+    /** 202604 GPU IP (Magni, launch=17) at OS=20 (in window) with N driver: runs 2029 baseline. */
+    public void testRun_ggiDeqpLevel_202604GpuIpOs20InWindowDriverNRuns2029() throws Exception {
+        runGgiDeqpLevelTest("202604", "202704", "202704", false, true, "20",
+                            buildVkJsonWithDriverInfo("ggi-android20-2029-06-v1-acme"),
+                            null, true, 2029, true);
+    }
+
+    /** 202604 GPU IP (Magni, launch=17) at OS=20 (in window) with N-1 driver: 2029 skipped. */
+    public void testRun_ggiDeqpLevel_202604GpuIpOs20InWindowDriverNMinus1Skips2029()
+            throws Exception {
+        runGgiDeqpLevelTest("202604", "202704", "202704", false, true, "20",
+                            buildVkJsonWithDriverInfo("ggi-android19-2028-06-v1-acme"),
+                            null, true, 2029, false);
+    }
+
+    /** 202604 GPU IP at OS=21 (past 17+3): floor frozen at 20 -> 2029-03-01 enforced. */
+    public void testRun_ggiDeqpLevel_202604GpuIpOs21FrozenAtLaunchPlus3Runs2029()
+            throws Exception {
+        runGgiDeqpLevelTest("202604", "202704", "202704", false, true, "21",
+                            buildVkJsonWithDriverInfo("ggi-android19-2028-06-v1-acme"),
+                            null, true, 2029, true);
+    }
+
+    /** 202604 GPU IP at OS=21 (past 17+3) with launch+3 driver: 2030 is not required. */
+    public void testRun_ggiDeqpLevel_202604GpuIpOs21FrozenAtLaunchPlus3Skips2030()
+            throws Exception {
+        runGgiDeqpLevelTest("202604", "202704", "202704", false, true, "21",
+                            buildVkJsonWithDriverInfo("ggi-android20-2029-06-v1-acme"),
+                            null, true, 2030, false);
+    }
+
+    private void runRegressionListTest(String caselistFile, String ggiFirstApiLevel,
+            String boardFirstApiLevel, String vendorApiLevel, boolean socEt,
+            boolean expectSuccess) throws Exception {
+        runRegressionListTest(caselistFile, ggiFirstApiLevel, boardFirstApiLevel,
+                              boardFirstApiLevel, vendorApiLevel, socEt, false, false, null, null,
+                              2025, expectSuccess);
+    }
+
+    private void runRegressionListTest(String caselistFile, String ggiFirstApiLevel,
+            String boardFirstApiLevel, String boardApiLevel, String vendorApiLevel, boolean socEt,
+            boolean expectSuccess) throws Exception {
+        runRegressionListTest(caselistFile, ggiFirstApiLevel, boardFirstApiLevel, boardApiLevel,
+                              vendorApiLevel, socEt, false, false, null, null, 2025, expectSuccess);
+    }
+
+    private void runRegressionListTest(String caselistFile, String ggiFirstApiLevel,
+            String boardFirstApiLevel, String vendorApiLevel, boolean socEt,
+            boolean runRegressionsOnly, boolean enableDeltaRun, String runSpecificDeqpLevel,
+            String forceDeqpLevel, int claimedDeqpYear, boolean expectSuccess) throws Exception {
+        runRegressionListTest(caselistFile, ggiFirstApiLevel, boardFirstApiLevel,
+                              boardFirstApiLevel, vendorApiLevel, socEt, runRegressionsOnly,
+                              enableDeltaRun, runSpecificDeqpLevel, forceDeqpLevel, claimedDeqpYear,
+                              expectSuccess);
+    }
+
+    private void runRegressionListTest(String caselistFile, String ggiFirstApiLevel,
+            String boardFirstApiLevel, String boardApiLevel, String vendorApiLevel, boolean socEt,
+            boolean runRegressionsOnly, boolean enableDeltaRun, String runSpecificDeqpLevel,
+            String forceDeqpLevel, int claimedDeqpYear, boolean expectSuccess) throws Exception {
+        final TestDescription testId = new TestDescription("dEQP-VK.info", "version");
+        final String testTrie = "{dEQP-VK{info{version}}}";
+        final String expectedInstrumentationOutput =
+            buildTestProcessOutput(Collections.singletonList(testId));
+        FileUtil.writeToFile(testId.getClassName() + "." + testId.getTestName() + "\n",
+                             new File(mTestsDir, caselistFile));
+
+        DeqpTestRunner deqpTest = new DeqpTestRunner();
+        OptionSetter setter = new OptionSetter(deqpTest);
+        setter.setOptionValue("deqp-package", "dEQP-VK");
+        setter.setOptionValue("deqp-caselist-file", caselistFile);
+        if (runRegressionsOnly) {
+            setter.setOptionValue("run-regressions-only", "true");
+        }
+        if (enableDeltaRun) {
+            setter.setOptionValue("enable-deqp-delta-run", "true");
+        }
+        if (runSpecificDeqpLevel != null) {
+            setter.setOptionValue("run-specific-deqp-level", runSpecificDeqpLevel);
+        }
+        if (forceDeqpLevel != null) {
+            setter.setOptionValue("force-deqp-level", forceDeqpLevel);
+        }
+        deqpTest.setAbi(ABI);
+        deqpTest.setBuildHelper(getMockBuildHelper(mTestsDir));
+
+        EasyMock.expect(mockDevice.getProperty("ro.ggi.first_api_level"))
+            .andReturn(ggiFirstApiLevel).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.board.first_api_level"))
+            .andReturn(boardFirstApiLevel).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.board.api_level"))
+            .andReturn(boardApiLevel).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.vendor.api_level"))
+            .andReturn(vendorApiLevel).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.soc.et"))
+            .andReturn(socEt ? "true" : null).anyTimes();
+        EasyMock.expect(mockDevice.getProperty("ro.build.version.release"))
+            .andReturn("18").anyTimes();
+
+        final int vulkanHardwareVersion = calculateVulkanVersion(0, 1, 4, 0);
+        String featureString = "feature:" + DeqpTestRunner.FEATURE_TOUCHSCREEN + "\n"
+            + "feature:" + DeqpTestRunner.FEATURE_VULKAN_LEVEL + "=1\n"
+            + "feature:" + DeqpTestRunner.FEATURE_VULKAN_DEQP_LEVEL + "="
+            + calculateDeqpLevel(claimedDeqpYear, 3, 1) + "\n"
+            + "feature:" + DeqpTestRunner.FEATURE_VULKAN_HARDWARE_VERSION + "="
+            + vulkanHardwareVersion;
+        expectGgiHandheldFeatures(null);
+        EasyMock.expect(mockDevice.executeShellCommand("pm list features"))
+            .andReturn(featureString).anyTimes();
+
+        if (expectSuccess) {
+            expectAngleSetupAndTeardown();
+            final String vkCommandLine = String.format(
+                "--deqp-caselist-file=%s --deqp-screen-rotation=unspecified "
+                    + "--deqp-surface-type=window --deqp-log-images=disable "
+                    + "--deqp-watchdog=enable",
+                APP_DIR + CASE_LIST_FILE_NAME);
+            runInstrumentationLineAndAnswer(testTrie, vkCommandLine, expectedInstrumentationOutput);
+        }
+        expectTestRunStarted(deqpTest, 1);
+        mockListener.testStarted(EasyMock.eq(testId));
+        EasyMock.expectLastCall().once();
+        if (!expectSuccess) {
+            mockListener.testIgnored(EasyMock.eq(testId));
+            EasyMock.expectLastCall().once();
+        }
+        mockListener.testEnded(EasyMock.eq(testId), EasyMock.<HashMap<String, Metric>>notNull());
+        EasyMock.expectLastCall().once();
+        expectTestRunEnded();
+        runAndVerifyTest(deqpTest);
+    }
+
+    /** 2025+ GRF device (non-ET) runs vk-regressions-2026-03-01.txt even when claiming 2025-03-01. */
+    public void testRun_regressionList_2025GrfDeviceRuns() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202504", "202504", false,
+                              true);
+    }
+
+    /** 2025+ non-GRF/Pixel device (boardFirst unset, vendorApiLevel=202504) runs regressions. */
+    public void testRun_regressionList_nonGrf2025DeviceRuns() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, null, "202504", false, true);
+    }
+
+    /** Pre-2025 board (including GRF-renewed chipsets) is excluded from regressions. */
+    public void testRun_regressionList_pre2025BoardSkipped() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202404", "202604", false,
+                              false);
+    }
+
+    /** Pre-2025 legacy board (A14=34) renewing GRF in 202704 is excluded from regressions. */
+    public void testRun_regressionList_pre2025LegacyBoardGrfRenewedIn2027Skipped()
+            throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "34", "202704", "202704",
+                              false, false);
+    }
+
+    /** 2025 GRF chipset renewing after 4 years (202504 -> 202904) is excluded from regressions. */
+    public void testRun_regressionList_2025GrfRenewedAfter4YearsSkipped() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202504", "202904", "202904",
+                              false, false);
+    }
+
+    /** 2025 GRF chipset updating vendor within 4-year window (202504 -> 202604) still runs. */
+    public void testRun_regressionList_2025GrfVendorUpdatedWithinWindowRuns() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202504", "202604", "202604",
+                              false, true);
+    }
+
+    /** Non-GRF Pixel (boardFirst unset) upgraded 4 years later still runs regressions. */
+    public void testRun_regressionList_nonGrfPixelUpgradedAfter4YearsRuns() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, null, "202904", "202504",
+                              false, true);
+    }
+
+    /** Pre-2025 ro.vendor.api_level (202404) is excluded from regressions. */
+    public void testRun_regressionList_pre2025VendorApiLevelSkipped() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, null, "202404", false, false);
+    }
+
+    /** Essential Tier chipset (ro.soc.et=true) is excluded from regressions. */
+    public void testRun_regressionList_essentialTierSkipped() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202504", "202504", true,
+                              false);
+    }
+
+    /** Eligible A18+ GGI device runs regressions (also covers future year pattern 2027). */
+    public void testRun_regressionList_ggiDeviceRuns() throws Exception {
+        runRegressionListTest("vk-regressions-2027-03-01.txt", "202704", "202704", "202704", false,
+                              true);
+    }
+
+    /** --run-regressions-only skips non-regression caselists. */
+    public void testRun_regressionList_runRegressionsOnlySkipsMainCaselist() throws Exception {
+        runRegressionListTest("vk-main-2025-03-01.txt", null, "202504", "202504", false, true,
+                              false, null, null, 2025, false);
+    }
+
+    /** --run-regressions-only runs regression caselists on eligible 2025+ non-ET devices. */
+    public void testRun_regressionList_runRegressionsOnlyRunsOnEligibleDevice() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202504", "202504", false,
+                              true, false, null, null, 2025, true);
+    }
+
+    /** --run-regressions-only skips regression caselists on ineligible (pre-2025) devices. */
+    public void testRun_regressionList_runRegressionsOnlySkipsIneligibleDevice() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202404", "202404", false,
+                              true, false, null, null, 2025, false);
+    }
+
+    /** --run-specific-deqp-level=2026 runs vk-regressions-2026-03-01.txt on eligible devices. */
+    public void testRun_regressionList_specificYearMatchRuns() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202504", "202504", false,
+                              false, false, "2026", null, 2025, true);
+    }
+
+    /** --run-specific-deqp-level=2025 skips vk-regressions-2026-03-01.txt even on eligible devices. */
+    public void testRun_regressionList_specificYearMismatchSkipped() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202504", "202504", false,
+                              false, false, "2025", null, 2025, false);
+    }
+
+    /** Forced dEQP level below 2026-03-01 skips vk-regressions-2026-03-01.txt on eligible devices. */
+    public void testRun_regressionList_forceDeqpLevelBelowYearSkipped() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202504", "202504", false,
+                              false, false, null,
+                              Integer.toString(calculateDeqpLevel(2025, 3, 1)), 2025, false);
+    }
+
+    /** Forced dEQP level "all" still skips vk-regressions-2026-03-01.txt on pre-2025 devices. */
+    public void testRun_regressionList_forceDeqpLevelAllSkipsPre2025Device() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202404", "202404", false,
+                              false, false, null, "all", 2025, false);
+    }
+
+    /** Delta run runs vk-regressions-2026-03-01.txt on eligible devices even at level 2026. */
+    public void testRun_regressionList_deltaRunRunsOnEligibleDevice() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202604", "202604", false,
+                              false, true, null, null, 2026, true);
+    }
+
+    /** Delta run skips vk-regressions-2026-03-01.txt on ineligible (pre-2025) devices. */
+    public void testRun_regressionList_deltaRunSkipsPre2025Device() throws Exception {
+        runRegressionListTest("vk-regressions-2026-03-01.txt", null, "202404", "202404", false,
+                              false, true, null, null, 2025, false);
+    }
+
     private void runSpecificOptionsTest(String specificLevel, boolean countOnly, boolean expectMatch) throws Exception {
         final TestDescription testId = new TestDescription("dEQP-GLES3.info", "version");
         final String caselistFile = "dEQP-GLES3-main-2025-03-01.txt";
@@ -1969,6 +2504,9 @@ public class DeqpTestRunnerTest extends TestCase {
         setter.setOptionValue("run-specific-deqp-level", "2020");
         setter.setOptionValue("deqp-tests-count-only", "true");
         setter.setOptionValue("deqp-test-events-reporting-mode", DeqpTestRunner.REPORTING_MODE_NATIVE_LOG_PARSER);
+        setter.setOptionValue("enable-ggi-deqp-level", "false");
+        setter.setOptionValue("ggi-driver-info", "ggi-android18-2027-06-v1-acme");
+        setter.setOptionValue("run-regressions-only", "true");
 
         // Trigger the sharding process, which creates new runner instances based on the original
         ArrayList<IRemoteTest> shards = (ArrayList<IRemoteTest>)runner.split();
@@ -1980,6 +2518,9 @@ public class DeqpTestRunnerTest extends TestCase {
         assertEquals("2020", shard.getRunSpecificDeqpLevel());
         assertTrue(shard.getDeqpTestsCountOnly());
         assertEquals(DeqpTestRunner.REPORTING_MODE_NATIVE_LOG_PARSER, shard.getEventReportingMode());
+        assertFalse(shard.getEnableGgiDeqpLevel());
+        assertEquals("ggi-android18-2027-06-v1-acme", shard.getGgiDriverInfo());
+        assertTrue(shard.getRunRegressionsOnly());
     }
 
     /**
@@ -2828,6 +3369,10 @@ public class DeqpTestRunnerTest extends TestCase {
     private void expectVulkanVersion(int deqpLevel, int vulkanHardwareVersion) throws Exception {
         int majorVersion = (vulkanHardwareVersion >> 22) & 0x7F;
         assertEquals("Only Vulkan version 1.0 is supported in this mock", 1, majorVersion);
+
+        EasyMock.expect(mockDevice.getProperty("ro.ggi.first_api_level"))
+            .andReturn(null)
+            .anyTimes();
 
         String featureString = "feature:" + DeqpTestRunner.FEATURE_VULKAN_LEVEL + "=" + majorVersion + "\n"
                 + "feature:" + DeqpTestRunner.FEATURE_VULKAN_DEQP_LEVEL + "=" + deqpLevel + "\n"
