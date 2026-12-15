@@ -17,6 +17,7 @@ package com.drawelements.deqp.runner;
 
 import com.android.compatibility.common.tradefed.build.CompatibilityBuildHelper;
 import com.android.compatibility.common.tradefed.targetprep.IncrementalDeqpPreparer;
+import com.android.compatibility.common.util.FeatureUtil;
 import com.android.compatibility.common.util.PropertyUtil;
 import com.android.ddmlib.AdbCommandRejectedException;
 import com.android.ddmlib.IShellOutputReceiver;
@@ -62,6 +63,7 @@ import java.io.Reader;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -142,6 +144,23 @@ public class DeqpTestRunner
     private static final int R_API_LEVEL = 30;
     private static final int DEQP_LEVEL_R_2020 = 132383489;
     private static final int DEQP_LEVEL_B_2025 = 132711169;
+    private static final int REGRESSIONS_MIN_LAUNCH_API_LEVEL = 202504;
+    private static final int GRF_RENEWAL_YEARS = 4;
+    private static final int MIN_VENDOR_API_LEVEL = 202404;
+    private static final int GGI_MIN_API_LEVEL = 202704;
+    private static final int GGI_SUPPORT_WINDOW_UPGRADES = 3;
+    private static final int GGI_YEAR_TO_RELEASE_OFFSET = 2009;
+    private static final int GGI_SDK_TO_RELEASE_OFFSET = 20;
+    private static final Pattern VENDOR_API_LEVEL_PATTERN =
+        Pattern.compile("^\\d{4}04$");
+    private static final Pattern DATED_CASELIST_PATTERN =
+        Pattern.compile("-(main|regressions)-(\\d{4})-(\\d{2})-(\\d{2})\\.txt$");
+    private static final Pattern GGI_DRIVER_INFO_PATTERN =
+        Pattern.compile("^ggi-android(\\d+)-(\\d{4})-(\\d{2})");
+    private static final Pattern VKJSON_DRIVER_INFO_PATTERN =
+        Pattern.compile("\"driverInfo\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    private static final Pattern OS_RELEASE_PREFIX_PATTERN =
+        Pattern.compile("^(\\d+)");
 
     protected static final String ANGLE_NONE = "none";
     protected static final String ANGLE_VULKAN = "vulkan";
@@ -266,7 +285,6 @@ public class DeqpTestRunner
             "Showing only the count of number of test cases ")
     private boolean mDeqpTestsCountOnly = false;
 
-    // TODO(b/584605061): Re-enable full caselist runs for GGI devices (ro.ggi.first_api_level set, within support window).
     @Option(
         name = "enable-deqp-outside-grf",
         description =
@@ -278,6 +296,27 @@ public class DeqpTestRunner
         description =
             "Feature flag to enable or disable deqp test runs outside of GRF for non handheld devices")
     private boolean mEnableDeqpOutsideGrfNonHandheld = false;
+
+    @Option(
+        name = "enable-ggi-deqp-level",
+        description =
+            "For GGI devices (ro.ggi.first_api_level set on A18+ non-ET handheld chipsets), "
+            + "use the dEQP level of the driver's GGI release instead of the claimed level")
+    private boolean mEnableGgiDeqpLevel = true;
+
+    @Option(
+        name = "ggi-driver-info",
+        description =
+            "Optional override for the GGI driverInfo string (ggi-android<N>-YYYY-MM...) "
+            + "instead of querying 'cmd gpu vkjson' on the device")
+    private String mGgiDriverInfo = "";
+
+    @Option(
+        name = "run-regressions-only",
+        description =
+            "Triage-only flag to run only curated regressions caselists and skip "
+            + "non-regression caselists")
+    private boolean mRunRegressionsOnly = false;
 
     @Option(
         name = "enable-deqp-parallel-run",
@@ -394,6 +433,24 @@ public class DeqpTestRunner
      */
     @VisibleForTesting
     int getDeqpMaxWorkers() { return mDeqpMaxWorkers; }
+
+    /**
+     * Get the enable-ggi-deqp-level option contents.
+     */
+    @VisibleForTesting
+    boolean getEnableGgiDeqpLevel() { return mEnableGgiDeqpLevel; }
+
+    /**
+     * Get the ggi-driver-info option contents.
+     */
+    @VisibleForTesting
+    String getGgiDriverInfo() { return mGgiDriverInfo; }
+
+    /**
+     * Get the run-regressions-only option contents.
+     */
+    @VisibleForTesting
+    boolean getRunRegressionsOnly() { return mRunRegressionsOnly; }
 
     /**
      * {@inheritDoc}
@@ -2269,6 +2326,29 @@ public class DeqpTestRunner
      */
     private boolean claimedDeqpLevelIsRecentEnough()
         throws CapabilityQueryFailureException, DeviceNotAvailableException {
+        // A dated Vulkan/OpenGL ES/EGL caselist filename has the form:
+        //     {gles2,gles3,gles31,vk,egl}-{main,regressions}-YYYY-MM-DD.txt
+        final Matcher matcher = mCaselistFile != null
+            ? DATED_CASELIST_PATTERN.matcher(mCaselistFile)
+            : null;
+        final boolean hasDate = matcher != null && matcher.find();
+        final boolean isRegressionList = hasDate && "regressions".equals(matcher.group(1));
+
+        if (mRunRegressionsOnly) {
+            if (!isRegressionList) {
+                CLog.d("run-regressions-only enabled; skipping non-regression caselist %s",
+                       mCaselistFile);
+                return false;
+            }
+            return shouldRunRegressionsList();
+        }
+
+        // Curated regression lists require the device to meet 2025+ non-ET eligibility
+        // before evaluating any flag or dEQP level checks below.
+        if (isRegressionList && !shouldRunRegressionsList()) {
+            return false;
+        }
+
         if (mForceDeqpLevel.equals("all")) {
             CLog.d("All deqp levels have been forced for this run");
             return true;
@@ -2291,12 +2371,7 @@ public class DeqpTestRunner
         CLog.d("For caselist \"%s\", the dEQP level feature flag is \"%s\".",
                mCaselistFile, featureName);
 
-        // A Vulkan/OpenGL ES caselist filename has the form:
-        //     {gles2,gles3,gles31,vk,egl}-main-YYYY-MM-DD.txt
-        final Pattern caseListFilenamePattern =
-            Pattern.compile("-main-(\\d\\d\\d\\d)-(\\d\\d)-(\\d\\d)\\.txt$");
-        final Matcher matcher = caseListFilenamePattern.matcher(mCaselistFile);
-        if (!matcher.find()) {
+        if (!hasDate) {
             if (mEnableDeqpDeltaRun) {
                 CLog.d("dEQP delta run requires a date in the caselist filename, but none found in %s. Not running tests.", mCaselistFile);
                 return false;
@@ -2311,9 +2386,9 @@ public class DeqpTestRunner
             return true;
         }
 
-        final int year = Integer.parseInt(matcher.group(1));
-        final int month = Integer.parseInt(matcher.group(2));
-        final int day = Integer.parseInt(matcher.group(3));
+        final int year = Integer.parseInt(matcher.group(2));
+        final int month = Integer.parseInt(matcher.group(3));
+        final int day = Integer.parseInt(matcher.group(4));
         CLog.d("Caselist date is %04d-%02d-%02d", year, month, day);
 
         // As per the documentation for FEATURE_VULKAN_DEQP_LEVEL and
@@ -2369,6 +2444,24 @@ public class DeqpTestRunner
             final boolean shouldRunCaselist = forcedDepqLevel >= minimumLevel;
 
             CLog.d("Running caselist? %b", shouldRunCaselist);
+            return shouldRunCaselist;
+        }
+
+        // Eligible devices always run regression lists regardless of their claimed dEQP level
+        // (including delta runs, since the curated regression list is small).
+        if (isRegressionList) {
+            return true;
+        }
+
+        // GGI devices do not use the claimed level from the frozen /vendor
+        // permissions file; instead, use the annual dEQP level of the driver's
+        // GGI release.
+        final Optional<Integer> ggiLevel = getGgiDeqpLevel();
+        if (ggiLevel.isPresent()) {
+            final boolean shouldRunCaselist =
+                (ggiLevel.get() >= minimumLevel) != mEnableDeqpDeltaRun;
+            CLog.d("GGI device: using GGI dEQP level %d. Running caselist? %b",
+                   ggiLevel.get(), shouldRunCaselist);
             return shouldRunCaselist;
         }
 
@@ -2429,6 +2522,237 @@ public class DeqpTestRunner
         return true;
     }
 
+    /**
+     * Returns whether the device meets the eligibility criteria for curated regression caselists
+     * (e.g. {@code vk-regressions-2026-03-01.txt}).
+     *
+     * <p>Curated regressions lists run on devices launched in 2025 ({@code 202504}) or later
+     * ({@code ro.vendor.api_level >= 202504}, and when set,
+     * {@code ro.board.first_api_level >= 202504}), excluding Essential Tier
+     * ({@code ro.soc.et=true}) and GRF-renewed chipsets ({@code ro.board.first_api_level > 0}
+     * with {@code ro.board.api_level} refreshed {@link #GRF_RENEWAL_YEARS} or more years later).
+     * Pre-2025 chipsets that renew GRF retain their original
+     * {@code ro.board.first_api_level < 202504} and are excluded. Non-GRF devices (e.g. Pixel)
+     * leave {@code ro.board.first_api_level} unset and are evaluated via
+     * {@code ro.vendor.api_level}. Eligible A18+ GGI devices naturally satisfy these conditions.
+     */
+    private boolean shouldRunRegressionsList() throws DeviceNotAvailableException {
+        if (mDevice == null) {
+            return false;
+        }
+        if (isBooleanPropertyTrue("ro.soc.et")) {
+            CLog.d("Regressions list: Essential Tier chipset (ro.soc.et=true); skipping %s",
+                   mCaselistFile);
+            return false;
+        }
+        if (!isLaunched2025OrLater()) {
+            CLog.d("Regressions list: device launched before %d; skipping %s",
+                   REGRESSIONS_MIN_LAUNCH_API_LEVEL, mCaselistFile);
+            return false;
+        }
+        if (isGrfRenewedChipset()) {
+            CLog.d("Regressions list: GRF-renewed chipset; skipping %s", mCaselistFile);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Returns whether a GRF chipset ({@code ro.board.first_api_level > 0}) has undergone GRF
+     * renewal, identified by {@code ro.board.api_level} being at least
+     * {@link #GRF_RENEWAL_YEARS} years newer than {@code ro.board.first_api_level}
+     * (e.g. {@code 202504} refreshed at {@code 202904}). Non-GRF devices (e.g. Pixel) leave
+     * {@code ro.board.first_api_level} unset and return {@code false}.
+     */
+    private boolean isGrfRenewedChipset() throws DeviceNotAvailableException {
+        final int boardFirst = parseIntProperty("ro.board.first_api_level");
+        final int boardApi = parseIntProperty("ro.board.api_level");
+        if (boardFirst <= 0 || boardApi <= 0) {
+            return false;
+        }
+        CLog.d("Regressions list: GRF renewal check boardFirst=%d boardApi=%d",
+               boardFirst, boardApi);
+        return (boardApi / 100) - (boardFirst / 100) >= GRF_RENEWAL_YEARS;
+    }
+
+    /**
+     * Returns whether the device launched in 2025 ({@code 202504}) or later using
+     * {@code ro.vendor.api_level} (already in {@code YYYYMM} format for both GRF and non-GRF/Pixel
+     * devices) while still rejecting pre-2025 GRF-renewed chipsets whose
+     * {@code ro.board.first_api_level} is set and {@code < 202504}.
+     */
+    private boolean isLaunched2025OrLater() throws DeviceNotAvailableException {
+        final int vendorApiLevel = parseIntProperty("ro.vendor.api_level");
+        final int boardFirst = parseIntProperty("ro.board.first_api_level");
+        CLog.d("Regressions list: vendorApiLevel=%d boardFirst=%d (threshold=%d)",
+               vendorApiLevel, boardFirst, REGRESSIONS_MIN_LAUNCH_API_LEVEL);
+        if (vendorApiLevel < REGRESSIONS_MIN_LAUNCH_API_LEVEL) {
+            return false;
+        }
+        // If ro.board.first_api_level is set (GRF chipset), still require >= 202504 so
+        // pre-2025 chipsets that renew GRF remain excluded.
+        if (boardFirst > 0 && boardFirst < REGRESSIONS_MIN_LAUNCH_API_LEVEL) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Returns the dEQP level a GGI device must meet, or {@link Optional#empty()} if the device is
+     * not a GGI device.
+     *
+     * <p>A device is a GGI device if it is a handheld device with a non-ET ({@code ro.soc.et})
+     * chipset at vendor API level {@code 202704} (Android 18) or later
+     * ({@code ro.board.first_api_level} or {@code ro.vendor.api_level}) that declares a valid
+     * {@code ro.ggi.first_api_level} in {@code YYYY04} format ({@code >= 202404}, which can
+     * predate the chipset, e.g. {@code 202604} for Magni per VSR-5.1-011).
+     *
+     * <p>The level is derived from the release {@code N} in {@code driverInfo}
+     * ({@code ggi-android<N>-YYYY-MM...}), floored at {@code max(OS - 1, GGI launch release)},
+     * capped at {@code launch + 3} after the support window ({@code OS > launch + 3}), and mapped
+     * to that release's annual dEQP level ({@code (N + 2009)-03-01}).
+     */
+    private Optional<Integer> getGgiDeqpLevel() throws DeviceNotAvailableException {
+        if (!mEnableGgiDeqpLevel || mDevice == null) {
+            return Optional.empty();
+        }
+        final String ggiFirstApiLevelStr = mDevice.getProperty("ro.ggi.first_api_level");
+        if (ggiFirstApiLevelStr == null || ggiFirstApiLevelStr.trim().isEmpty()) {
+            return Optional.empty();
+        }
+        final String trimmedGgiFirst = ggiFirstApiLevelStr.trim();
+        if (!VENDOR_API_LEVEL_PATTERN.matcher(trimmedGgiFirst).matches()) {
+            CLog.w("GGI: invalid ro.ggi.first_api_level '%s'; expected YYYY04",
+                   ggiFirstApiLevelStr);
+            return Optional.empty();
+        }
+        final int ggiFirstApiLevel = Integer.parseInt(trimmedGgiFirst);
+        if (ggiFirstApiLevel < MIN_VENDOR_API_LEVEL) {
+            CLog.w("GGI: ro.ggi.first_api_level %d is below minimum vendor API level %d",
+                   ggiFirstApiLevel, MIN_VENDOR_API_LEVEL);
+            return Optional.empty();
+        }
+        if (parseIntProperty("ro.board.first_api_level") < GGI_MIN_API_LEVEL
+            && parseIntProperty("ro.vendor.api_level") < GGI_MIN_API_LEVEL) {
+            CLog.d("GGI: chipset launched before %d; not a GGI device", GGI_MIN_API_LEVEL);
+            return Optional.empty();
+        }
+        if (isBooleanPropertyTrue("ro.soc.et")) {
+            CLog.d("GGI: Essential Tier chipset (ro.soc.et=true); not a GGI device");
+            return Optional.empty();
+        }
+        if (!FeatureUtil.isHandheld(mDevice)) {
+            CLog.d("GGI: non-handheld device; not a GGI device");
+            return Optional.empty();
+        }
+        int osRelease = parseOsRelease(mDevice.getProperty("ro.build.version.release"));
+        if (osRelease <= 0) {
+            final int sdkLevel = parseIntProperty("ro.build.version.sdk");
+            if (sdkLevel > GGI_SDK_TO_RELEASE_OFFSET) {
+                osRelease = sdkLevel - GGI_SDK_TO_RELEASE_OFFSET;
+            }
+        }
+        if (osRelease <= 0) {
+            CLog.w("GGI: cannot determine OS release from ro.build.version.release or "
+                   + "ro.build.version.sdk; not applying GGI level");
+            return Optional.empty();
+        }
+        final int ggiLaunchRelease = (ggiFirstApiLevel / 100) - GGI_YEAR_TO_RELEASE_OFFSET;
+        // Required release is at least max(OS - 1, GGI launch release);
+        // after the support window (OS > launch + 3), it stays at launch + 3.
+        int floor = Math.max(osRelease - 1, ggiLaunchRelease);
+        if (osRelease > ggiLaunchRelease + GGI_SUPPORT_WINDOW_UPGRADES) {
+            floor = ggiLaunchRelease + GGI_SUPPORT_WINDOW_UPGRADES;
+        }
+        final List<String> driverInfos = getGgiDriverInfos();
+        Integer parsedRelease = null;
+        for (String driverInfo : driverInfos) {
+            if (driverInfo == null) {
+                continue;
+            }
+            final Matcher m = GGI_DRIVER_INFO_PATTERN.matcher(driverInfo.trim());
+            if (m.find()) {
+                try {
+                    final int release = Integer.parseInt(m.group(1));
+                    parsedRelease = (parsedRelease == null)
+                        ? release
+                        : Math.min(parsedRelease, release);
+                } catch (NumberFormatException e) {
+                    CLog.w("GGI: cannot parse release from driverInfo '%s'", driverInfo);
+                }
+            } else {
+                CLog.w("GGI: driverInfo '%s' does not match the GGI format", driverInfo);
+            }
+        }
+        int ggiRelease;
+        if (parsedRelease != null) {
+            ggiRelease = parsedRelease;
+        } else {
+            CLog.w("GGI: no valid GGI driverInfo found in %s; assuming %d", driverInfos, floor);
+            ggiRelease = floor;
+        }
+        if (ggiRelease < floor) {
+            CLog.w("GGI: driver release %d is older than required %d; enforcing %d baseline",
+                   ggiRelease, floor, floor);
+            ggiRelease = floor;
+        }
+        final int year = ggiRelease + GGI_YEAR_TO_RELEASE_OFFSET;
+        final int level = (year << 16) + (3 << 8) + 1;
+        CLog.d("GGI: first_api_level=%d driverInfos=%s os=%d -> GGI release %d -> level %d (%04d-03-01)",
+               ggiFirstApiLevel, driverInfos, osRelease, ggiRelease, level, year);
+        return Optional.of(level);
+    }
+
+    private List<String> getGgiDriverInfos() throws DeviceNotAvailableException {
+        if (mGgiDriverInfo != null && !mGgiDriverInfo.isEmpty()) {
+            return Collections.singletonList(mGgiDriverInfo);
+        }
+        final String vkJson = mDevice.executeShellCommand("cmd gpu vkjson");
+        final Set<String> distinctInfos = new LinkedHashSet<>();
+        if (vkJson != null) {
+            final Matcher m = VKJSON_DRIVER_INFO_PATTERN.matcher(vkJson);
+            while (m.find()) {
+                distinctInfos.add(m.group(1));
+            }
+        }
+        return new ArrayList<>(distinctInfos);
+    }
+
+    private int parseIntProperty(String name) throws DeviceNotAvailableException {
+        final String value = mDevice.getProperty(name);
+        if (value == null) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private boolean isBooleanPropertyTrue(String name) throws DeviceNotAvailableException {
+        final String value = mDevice.getProperty(name);
+        if (value == null) {
+            return false;
+        }
+        final String trimmed = value.trim();
+        return "true".equalsIgnoreCase(trimmed) || "1".equals(trimmed);
+    }
+
+    private static int parseOsRelease(String releaseStr) {
+        if (releaseStr == null) {
+            return 0;
+        }
+        final Matcher m = OS_RELEASE_PREFIX_PATTERN.matcher(releaseStr.trim());
+        if (!m.find()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(m.group(1));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
 
     private boolean isHandheld() {
         // There is no PM feature for "handheld"
@@ -3155,6 +3479,9 @@ public class DeqpTestRunner
         destination.mIsPC = source.mIsPC;
         destination.mEnableDeqpOutsideGrf = source.mEnableDeqpOutsideGrf;
         destination.mEnableDeqpOutsideGrfNonHandheld = source.mEnableDeqpOutsideGrfNonHandheld;
+        destination.mEnableGgiDeqpLevel = source.mEnableGgiDeqpLevel;
+        destination.mGgiDriverInfo = source.mGgiDriverInfo;
+        destination.mRunRegressionsOnly = source.mRunRegressionsOnly;
         destination.mEnableDeqpParallelRun = source.mEnableDeqpParallelRun;
         destination.mDeqpMaxWorkers = source.mDeqpMaxWorkers;
     }

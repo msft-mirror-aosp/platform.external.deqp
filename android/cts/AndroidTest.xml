@@ -464,4 +464,10 @@
 		<option name="incremental-deqp-include-file" value="vk-incremental-deqp.txt"/>
 		<option name="runtime-hint" value="10m"/>
 	</test>
+	<test class="com.drawelements.deqp.runner.DeqpTestRunner">
+		<option name="deqp-package" value="dEQP-VK"/>
+		<option name="deqp-caselist-file" value="vk-regressions-2026-03-01.txt"/>
+		<option name="incremental-deqp-include-file" value="vk-incremental-deqp.txt"/>
+		<option name="runtime-hint" value="5m"/>
+	</test>
 </configuration>
