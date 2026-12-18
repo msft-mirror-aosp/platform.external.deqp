@@ -78,6 +78,7 @@
 		<Configuration caseListFile="vk-main-2024-03-01.txt" commandLine="--deqp-watchdog=enable" name="main-2024-03-01"/>
 		<Configuration caseListFile="vk-main-2025-03-01.txt" commandLine="--deqp-watchdog=enable" name="main-2025-03-01"/>
 		<Configuration caseListFile="vk-main-2026-03-01.txt" commandLine="--deqp-watchdog=enable" name="main-2026-03-01"/>
+		<Configuration caseListFile="vk-regressions-2026-03-01.txt" commandLine="--deqp-watchdog=enable" name="regressions-2026-03-01"/>
 		<Configuration caseListFile="vk-incremental-deqp.txt" commandLine="--deqp-watchdog=enable" name="incremental-deqp"/>
 		<Configuration caseListFile="vk-incremental-deqp-baseline.txt" commandLine="--deqp-watchdog=enable" name="incremental-deqp-baseline"/>
 	</TestPackage>
