@@ -443,6 +443,13 @@ MAIN_VULKAN_PKG = Package(module = VULKAN_MODULE, configurations = [
                       filters = LATEST_MAIN_LIST + MAIN_VULKAN_FILTERS + [exclude("vk-main-2019-03-01.txt", "vk-main-2020-03-01.txt", "vk-main-2021-03-01.txt", "vk-main-2022-03-01.txt", "vk-main-2023-03-01.txt", "vk-main-2024-03-01.txt", "vk-main-2025-03-01.txt")],
                       runtime = "10m",
                       listOfGroupsToSplit = ["dEQP-VK", "dEQP-VK.pipeline", "dEQP-VK.image", "dEQP-VK.shader_object"]),
+        # TODO(b/595936412): Re-run build_android_mustpass.py to populate
+        # android/cts/main/vk-regressions-2026-03-01.txt once the Khronos DQF
+        # tests in src/vk-regressions-2026-03-01.txt are rolled into external/deqp.
+        Configuration(name = "regressions-2026-03-01",
+                      filters = MAIN_VULKAN_FILTERS + [include("vk-regressions-2026-03-01.txt")],
+                      runtime = "5m",
+                      listOfGroupsToSplit = []),
         Configuration(name = "incremental-deqp",
                       filters = [include("vk-incremental-deqp.txt")],
                       runtime = "5m",
